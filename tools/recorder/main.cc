@@ -1,4 +1,5 @@
 #include <csignal>
+#include <cstdio>
 #include <atomic>
 #include <argparse/argparse.hpp>
 
@@ -31,6 +32,9 @@ static std::pair<std::string, uint16_t> parse_host_port(std::string const& str)
 
 int main(int argc, char* argv[])
 {
+    // Flush every line, even when stdout is a pipe
+    setvbuf(stdout, nullptr, _IOLBF, 0);
+
     std::signal(SIGINT, signal_handler);
 
     std::string recording_path;
