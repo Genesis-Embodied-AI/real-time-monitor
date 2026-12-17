@@ -16,6 +16,11 @@ bool test_blackbox_retrigger_extends();
 bool test_blackbox_backward_compat();
 bool test_blackbox_file_header();
 
+bool test_pyramid_extrema();
+bool test_pyramid_keeps_outliers();
+bool test_pyramid_visible_range();
+bool test_pyramid_envelope();
+
 
 int main()
 {
@@ -35,6 +40,10 @@ int main()
         {"blackbox_retrigger_extends", test_blackbox_retrigger_extends},
         {"blackbox_backward_compat",   test_blackbox_backward_compat},
         {"blackbox_file_header",       test_blackbox_file_header},
+        {"pyramid_extrema",            test_pyramid_extrema},
+        {"pyramid_keeps_outliers",     test_pyramid_keeps_outliers},
+        {"pyramid_visible_range",      test_pyramid_visible_range},
+        {"pyramid_envelope",           test_pyramid_envelope},
     };
 
     return run_tests(tests, std::size(tests));

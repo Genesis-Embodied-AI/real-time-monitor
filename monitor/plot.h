@@ -5,6 +5,7 @@
 #include <functional>
 #include <future>
 #include <memory>
+#include <unordered_map>
 #include <implot.h>
 
 #include "serie.h"
@@ -19,12 +20,14 @@ namespace rtm
         void sort_series();
 
         void draw();
+        void set_envelope(bool envelope) { envelope_ = envelope; }
 
     private:
         void draw_stats_panel();
         void draw_status_bar();
 
         void compute_stats_on_view_update();
+        void draw_visibility_buttons();
 
         // Aggregate x/y bounds over currently-visible series, padded on Y by
         // Y_AXIS_MARGIN. Returns false if no series is visible (limits untouched).
@@ -45,10 +48,21 @@ namespace rtm
 
         std::vector<std::shared_ptr<Serie>> series_;
         std::vector<SerieBounds> serie_bounds_;
-        std::vector<Statistics> stats_;
-        std::future<std::vector<Statistics>> stats_future_;
+        using StatisticsMap = std::unordered_map<Serie const*, Statistics>;
+        StatisticsMap stats_;
+        std::future<StatisticsMap> stats_future_;
         ImPlotRect old_limits_;
+        bool stats_dirty_{true};
+        bool envelope_{true};
         bool is_downsampled_{false};
+
+        enum class VisibilityRequest
+        {
+            NONE,
+            SHOW_ALL,
+            HIDE_ALL,
+        };
+        VisibilityRequest visibility_request_{VisibilityRequest::NONE};
 
         bool show_stats_{false};
         float stats_bar_width{250.0f};

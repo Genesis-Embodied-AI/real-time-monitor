@@ -22,6 +22,7 @@ namespace rtm
         Plot diff_{"Times Diff", "jitter (ms)"};
         Plot up_  {"Times Up",   "up time (ms)"};
         Editor editor_{diff_, up_};
+        bool envelope_{true};
         std::vector<std::string> pending_migration_;
     };
 }
