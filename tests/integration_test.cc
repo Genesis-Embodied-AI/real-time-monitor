@@ -344,3 +344,53 @@ bool test_corrupted_data()
     fs::remove_all(tmp_dir);
     return true;
 }
+
+
+bool test_period_updates()
+{
+    auto tmp_dir = fs::temp_directory_path() / "rtm_test_period";
+    fs::remove_all(tmp_dir);
+    fs::create_directories(tmp_dir);
+    auto tick_path = tmp_dir / "test.tick";
+
+    {
+        auto io = std::make_unique<File>(tick_path.string());
+        auto rc = io->open(access::Mode::WRITE_ONLY | access::Mode::TRUNCATE);
+        CHECK(not rc, "cannot open file for writing");
+
+        Probe probe;
+        probe.init("test_process", "test_task", START, 1ms, 42, std::move(io));
+        for (int i = 0; i < 10; ++i)
+        {
+            auto t = START + 20ms + nanoseconds(i * 1'000'000);
+            probe.log(t);
+            probe.log(t + 100us);
+        }
+        probe.update_period(2ms);
+        for (int i = 0; i < 10; ++i)
+        {
+            auto t = START + 40ms + nanoseconds(i * 2'000'000);
+            probe.log(t);
+            probe.log(t + 100us);
+        }
+        probe.update_period(0ns);
+        probe.flush();
+    }
+
+    auto io = std::make_unique<File>(tick_path.string());
+    auto rc = io->open(access::Mode::READ_ONLY);
+    CHECK(not rc, "cannot open file for reading");
+
+    Parser parser(std::move(io));
+    parser.load_header();
+    CHECK(parser.load_samples(), "failed to load samples");
+
+    auto periods = parser.generate_periods();
+    CHECK(periods.size() == 3, "expected two declared periods then an unknown one");
+    CHECK(periods[0].x == 0.020 and periods[0].y == 1.0, "wrong initial period");
+    CHECK(std::abs(periods[1].x - 0.040) < 1e-12 and periods[1].y == 2.0, "wrong updated period");
+    CHECK(std::abs(periods[2].x - 0.0581) < 1e-12 and periods[2].y == 0.0, "period 0 must end the previous step");
+
+    fs::remove_all(tmp_dir);
+    return true;
+}

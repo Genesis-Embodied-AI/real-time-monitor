@@ -21,6 +21,9 @@ namespace rtm
         double average{0};
         double rms{0};
         double standard_deviation{0};
+        bool has_deadline{false};
+        std::size_t count{0};
+        std::size_t late{0};
     };
 
     class Serie
@@ -48,7 +51,16 @@ namespace rtm
         int32_t display_weight() const { return display_weight_; }
         void set_display_weight(int32_t w) { display_weight_ = w; }
 
-        Statistics compute_statistics(double begin, double end) const;
+        // Declared task period as a step function: {time (s), period (ms)} from each change on; 0 = unknown.
+        void set_periods(std::vector<Point>&& periods) { periods_ = std::move(periods); }
+        bool has_periods() const { return not periods_.empty(); }
+        double period_at(double x) const;  // 0 when unknown
+
+        void plot_deadline(double factor) const;
+        // In every display: a small triangle above each late peak and a tick along the top of the plot.
+        void plot_misses(double factor);
+
+        Statistics compute_statistics(double begin, double end, double deadline_factor) const;
         ImVec4 const& color() const { return color_; }
 
     private:
@@ -73,6 +85,11 @@ namespace rtm
         double envelope_x_min_{0};
         double envelope_x_max_{0};
         std::size_t envelope_columns_{0};
+        bool envelope_drawn_{false};
+        Point const* drawn_{nullptr};
+        std::size_t drawn_count_{0};
+
+        std::vector<Point> periods_;
     };
 }
 

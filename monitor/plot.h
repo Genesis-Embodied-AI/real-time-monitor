@@ -15,7 +15,7 @@ namespace rtm
     class Plot
     {
     public:
-        Plot(std::string const& name, std::string const& legend);
+        Plot(std::string const& name, std::string const& legend, float deadline_factor);
         void add_serie(std::shared_ptr<Serie> serie, milliseconds_f min_y, milliseconds_f max_y, nanoseconds begin, nanoseconds end, bool visible = true);
         void sort_series();
 
@@ -28,6 +28,7 @@ namespace rtm
 
         void compute_stats_on_view_update();
         void draw_visibility_buttons();
+        void draw_deadline_input();
 
         // Aggregate x/y bounds over currently-visible series, padded on Y by
         // Y_AXIS_MARGIN. Returns false if no series is visible (limits untouched).
@@ -55,6 +56,7 @@ namespace rtm
         bool stats_dirty_{true};
         bool envelope_{true};
         bool is_downsampled_{false};
+        float deadline_factor_;
 
         enum class VisibilityRequest
         {

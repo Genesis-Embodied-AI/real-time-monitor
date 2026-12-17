@@ -102,7 +102,8 @@ namespace rtm
                             }
                         }
 
-                        extract_data<uint64_t>(pos);
+                        nanoseconds period{extract_data<uint64_t>(pos)};
+                        period_updates_.push_back({samples_.size(), period});
                         continue;
                     }
 
@@ -208,6 +209,42 @@ namespace rtm
         }
 
         return serie;
+    }
+
+    std::vector<Point> Parser::generate_periods() const
+    {
+        std::vector<Point> periods;
+        if (samples_.empty())
+        {
+            return periods;
+        }
+
+        for (auto const& update : period_updates_)
+        {
+            // A period of 0 means "unknown": it ends the previous step with y = 0, which carries no deadline.
+            double y = 0;
+            if (update.period > 0ns)
+            {
+                y = static_cast<double>(update.period.count()) * NS_TO_MS;
+            }
+            if (periods.empty() and y == 0)
+            {
+                continue;
+            }
+
+            std::size_t index = std::min(update.next_sample, samples_.size() - 1);
+            double x = static_cast<double>(samples_[index].count()) * NS_TO_S;
+
+            if (not periods.empty() and periods.back().x == x)
+            {
+                periods.back().y = y;
+            }
+            else if (periods.empty() or periods.back().y != y)
+            {
+                periods.push_back({x, y});
+            }
+        }
+        return periods;
     }
 
     nanoseconds Parser::begin() const

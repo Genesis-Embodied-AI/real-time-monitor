@@ -76,6 +76,9 @@ namespace rtm
         std::vector<Point> generate_times_diff();
         std::vector<Point> generate_times_up();
 
+        // Declared task period as a step function: {time (s), period (ms)} from each change on; 0 = unknown.
+        std::vector<Point> generate_periods() const;
+
         nanoseconds begin() const;          // only available after a call to load_samples()
         nanoseconds end() const;            // only available after a call to load_samples()
 
@@ -96,6 +99,13 @@ namespace rtm
         milliseconds_f up_min_{nanoseconds::max()};
         milliseconds_f up_max_{-1ns};
         std::vector<nanoseconds> samples_;
+
+        struct PeriodUpdate
+        {
+            std::size_t next_sample;
+            nanoseconds period;
+        };
+        std::vector<PeriodUpdate> period_updates_;
     };
 }
 

@@ -108,9 +108,6 @@ namespace rtm
 
             client.sink->write(header.data(), static_cast<int64_t>(header.size()));
         }
-        write_command(*client.sink, Command::UPDATE_PERIOD, client.current_period);
-        write_command(*client.sink, Command::UPDATE_PRIORITY, client.current_priority);
-
         // Skip ring chunks until we find one starting with UPDATE_REFERENCE.
         // Chunks split at reference boundaries are self-contained; earlier chunks
         // without a leading reference would produce an artificial spike in times_diff.
@@ -128,6 +125,23 @@ namespace rtm
                 }
             }
         }
+
+        // The period and priority in effect at the first written sample, not the latest ones:
+        // changes inside the buffered window are replayed from the chunks' data.
+        nanoseconds period = client.current_period;
+        int32_t priority = client.current_priority;
+        if (start_idx < client.ring.size())
+        {
+            period = client.ring[start_idx].entry_period;
+            priority = client.ring[start_idx].entry_priority;
+        }
+        else if (not client.ring.empty())
+        {
+            period = client.ring.front().entry_period;
+            priority = client.ring.front().entry_priority;
+        }
+        write_command(*client.sink, Command::UPDATE_PERIOD, period);
+        write_command(*client.sink, Command::UPDATE_PRIORITY, priority);
 
         if (start_idx == client.ring.size() and not client.ring.empty())
         {
@@ -176,6 +190,8 @@ namespace rtm
 
         Chunk current_chunk;
         current_chunk.entry_reference = client.current_reference;
+        current_chunk.entry_period = client.current_period;
+        current_chunk.entry_priority = client.current_priority;
         current_chunk.sample_count = 0;
 
         auto route = [&](uint8_t const* from, std::size_t len)
@@ -205,6 +221,8 @@ namespace rtm
 
             current_chunk = Chunk{};
             current_chunk.entry_reference = client.current_reference;
+            current_chunk.entry_period = client.current_period;
+            current_chunk.entry_priority = client.current_priority;
             current_chunk.sample_count = 0;
         };
 
@@ -256,6 +274,8 @@ namespace rtm
                 stop_recording(client);
                 current_chunk = Chunk{};
                 current_chunk.entry_reference = client.current_reference;
+                current_chunk.entry_period = client.current_period;
+                current_chunk.entry_priority = client.current_priority;
             }
 
             return false;
@@ -307,6 +327,8 @@ namespace rtm
                         current_chunk.sample_count = 0;
                     }
                     current_chunk.entry_reference = client.current_reference;
+                    current_chunk.entry_period = client.current_period;
+                    current_chunk.entry_priority = client.current_priority;
 
                     nanoseconds absolute = client.current_reference - client.start_time;
                     process_sample(absolute, elem_start, pos);
