@@ -54,12 +54,14 @@ namespace rtm
 
     void Probe::update_priority(int32_t priority)
     {
+        flush();
         priority_ = priority;
         write_command(*io_, Command::UPDATE_PRIORITY, priority_);
     }
 
     void Probe::update_period(nanoseconds period)
     {
+        flush();
         period_ = period;
         write_command(*io_, Command::UPDATE_PERIOD, period);
     }
