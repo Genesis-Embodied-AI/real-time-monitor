@@ -1,3 +1,7 @@
+#include <algorithm>
+#include <cinttypes>
+#include <cstdio>
+
 #include "serializer.h"
 #include "parser.h"
 
@@ -141,7 +145,20 @@ namespace rtm
 
                     // Unrecognized escape command — the stream is desynced,
                     // any further parsing would produce garbage. Bail out.
-                    printf("Something wrong happened: command not recognized! (%08x)\n", raw_sample);
+                    stream_stop_.unknown_command = true;
+                    stream_stop_.command = raw_sample;
+                    stream_stop_.offset = file_base + (pos - buffer) - 4;
+                    if (not samples_.empty())
+                    {
+                        stream_stop_.last_sample = samples_.back();
+                    }
+
+                    char message[192];
+                    snprintf(message, sizeof(message),
+                             "Unrecognized command 0x%08x at byte %" PRId64 ", after %.3f s of recording: the rest of the stream is not loaded.",
+                             raw_sample, stream_stop_.offset,
+                             static_cast<double>(stream_stop_.last_sample.count()) * NS_TO_S);
+                    report(message);
                     end_of_stream = true;
                     break;
                 }

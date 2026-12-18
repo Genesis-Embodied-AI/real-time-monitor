@@ -9,7 +9,9 @@ bool test_empty_data();
 bool test_truncated_data();
 bool test_corrupted_data();
 bool test_period_updates();
+bool test_unknown_command_stop();
 bool test_save_metadata_reports_failure();
+bool test_truncated_header();
 
 bool test_blackbox_no_trigger();
 bool test_blackbox_trigger();
@@ -42,7 +44,9 @@ int main()
         {"truncated_data",             test_truncated_data},
         {"corrupted_data",             test_corrupted_data},
         {"period_updates",             test_period_updates},
+        {"unknown_command_stop",       test_unknown_command_stop},
         {"save_metadata_failure",      test_save_metadata_reports_failure},
+        {"truncated_header",           test_truncated_header},
         {"blackbox_no_trigger",        test_blackbox_no_trigger},
         {"blackbox_trigger",           test_blackbox_trigger},
         {"blackbox_multiple_triggers", test_blackbox_multiple_triggers},

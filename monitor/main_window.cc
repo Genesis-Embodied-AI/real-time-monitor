@@ -125,7 +125,11 @@ namespace rtm
             auto io = std::make_unique<rtm::File>(path.c_str());
             io->open(access::Mode::READ_ONLY);
             Parser p{std::move(io)};
-            p.load_header();
+            if (not p.load_header())
+            {
+                printf("Invalid header, skipping: %s\n", path.c_str());
+                return file;
+            }
             file.header = p.header();
             if (file.header.major < PROTOCOL_MAJOR)
             {

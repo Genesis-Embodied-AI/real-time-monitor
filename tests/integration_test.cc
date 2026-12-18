@@ -397,6 +397,69 @@ bool test_period_updates()
 }
 
 
+bool test_unknown_command_stop()
+{
+    auto tmp_dir = fs::temp_directory_path() / "rtm_test_unknown_command";
+    fs::remove_all(tmp_dir);
+    fs::create_directories(tmp_dir);
+    auto tick_path = tmp_dir / "test.tick";
+
+    {
+        auto io = std::make_unique<File>(tick_path.string());
+        auto rc = io->open(access::Mode::WRITE_ONLY | access::Mode::TRUNCATE);
+        CHECK(not rc, "cannot open file for writing");
+
+        Probe probe;
+        probe.init("test_process", "test_task", START, 1ms, 42, std::move(io));
+        for (int i = 0; i < 10; ++i)
+        {
+            auto t = START + 20ms + nanoseconds(i * 1'000'000);
+            probe.log(t);
+            probe.log(t + 100us);
+        }
+        probe.flush();
+    }
+
+    int64_t sentinel_pos = 0;
+    std::size_t full_count = 0;
+    {
+        auto io = std::make_unique<File>(tick_path.string());
+        CHECK(not io->open(access::Mode::READ_ONLY), "cannot open file for reading");
+        Parser parser(std::move(io));
+        parser.load_header();
+        CHECK(parser.load_samples(), "failed to load samples");
+        CHECK(not parser.stream_stop().unknown_command, "intact stream reported as stopped");
+        sentinel_pos = parser.header().sentinel_pos;
+        full_count = parser.samples().size();
+    }
+    CHECK(sentinel_pos > 4, "no end-of-stream sentinel");
+
+    {
+        auto io = std::make_unique<File>(tick_path.string());
+        CHECK(not io->open(access::Mode::READ_WRITE), "cannot open file for writing");
+        io->seek(sentinel_pos - 4);
+        uint32_t unknown = ESCAPE | (1u << 20);
+        io->write(&unknown, sizeof(unknown));
+    }
+
+    auto io = std::make_unique<File>(tick_path.string());
+    CHECK(not io->open(access::Mode::READ_ONLY), "cannot reopen file");
+    Parser parser(std::move(io));
+    parser.load_header();
+    CHECK(parser.load_samples(), "failed to load samples before the unknown command");
+
+    StreamStop const& stop = parser.stream_stop();
+    CHECK(stop.unknown_command, "unknown command not reported");
+    CHECK(stop.command == (ESCAPE | (1u << 20)), "wrong command reported");
+    CHECK(stop.offset == sentinel_pos - 4, "wrong stop offset");
+    CHECK(parser.samples().size() == full_count - 1, "samples after the stop were kept");
+    CHECK(stop.last_sample == parser.samples().back(), "wrong last sample");
+
+    fs::remove_all(tmp_dir);
+    return true;
+}
+
+
 bool test_save_metadata_reports_failure()
 {
     auto tmp_dir = fs::temp_directory_path() / "rtm_test_save_metadata";
@@ -455,6 +518,33 @@ bool test_save_metadata_reports_failure()
     parser.load_metadata();
     CHECK(parser.metadata().display_name == "renamed", "display name not saved");
     CHECK(parser.metadata().display_weight == 7, "display weight not saved");
+
+    fs::remove_all(tmp_dir);
+    return true;
+}
+
+
+bool test_truncated_header()
+{
+    auto tmp_dir = fs::temp_directory_path() / "rtm_test_truncated_header";
+    fs::remove_all(tmp_dir);
+    fs::create_directories(tmp_dir);
+    auto tick_path = tmp_dir / "test.tick";
+
+    {
+        auto io = std::make_unique<File>(tick_path.string());
+        CHECK(not io->open(access::Mode::WRITE_ONLY | access::Mode::TRUNCATE), "cannot open file for writing");
+        send_probe_data(std::move(io));
+    }
+    fs::resize_file(tick_path, 20);
+
+    auto io = std::make_unique<File>(tick_path.string());
+    CHECK(not io->open(access::Mode::READ_ONLY), "cannot open file for reading");
+    Parser parser(std::move(io));
+    std::string message;
+    parser.set_message_sink([&message](std::string const& m) { message = m; });
+    CHECK(not parser.load_header(), "truncated header accepted");
+    CHECK(not message.empty(), "truncated header not reported");
 
     fs::remove_all(tmp_dir);
     return true;
