@@ -8,8 +8,9 @@ namespace rtm
                                   nanoseconds task_period, int32_t task_priority,
                                   std::string_view path)
     {
+        // An RT loop must never wait on its monitor: a full socket drops samples instead.
         auto io = make_local_socket_io(path);
-        auto const rc = io->open(access::Mode::READ_WRITE);
+        auto const rc = io->open(access::Mode::READ_WRITE | access::Mode::NON_BLOCKING);
         if (rc)
         {
             io = make_null_io();

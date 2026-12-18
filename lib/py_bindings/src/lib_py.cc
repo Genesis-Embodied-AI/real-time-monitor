@@ -58,7 +58,7 @@ namespace rtm
                                 nanoseconds start)
                 {
                     auto io = std::make_unique<rtm::TcpSocket>(host, port);
-                    auto rc = io->open(rtm::access::Mode::READ_WRITE);
+                    auto rc = io->open(rtm::access::Mode::READ_WRITE | rtm::access::Mode::NON_BLOCKING);
                     if (rc)
                     {
                         throw std::runtime_error("Cannot connect to the recorder via TCP");

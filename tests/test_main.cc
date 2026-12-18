@@ -21,6 +21,16 @@ bool test_blackbox_backward_compat();
 bool test_blackbox_file_header();
 bool test_blackbox_period_change_before_trigger();
 
+bool test_probe_drops_whole_pairs();
+bool test_probe_partial_writes();
+bool test_probe_never_blocks_on_a_stalled_recorder();
+bool test_probe_buffers_the_declared_duration();
+bool test_probe_recovers_after_a_stall();
+bool test_probe_reference_bounds();
+bool test_probe_ring_wraps();
+bool test_probe_survives_a_full_queue();
+bool test_ring_wraps_around();
+
 bool test_probe_uuid();
 bool test_recording_keeps_uuid();
 bool test_blackbox_snippets_share_uuid();
@@ -54,6 +64,15 @@ int main()
         {"blackbox_backward_compat",   test_blackbox_backward_compat},
         {"blackbox_file_header",       test_blackbox_file_header},
         {"blackbox_period_change",     test_blackbox_period_change_before_trigger},
+        {"probe_drops_whole_pairs",    test_probe_drops_whole_pairs},
+        {"probe_partial_writes",       test_probe_partial_writes},
+        {"probe_never_blocks",         test_probe_never_blocks_on_a_stalled_recorder},
+        {"probe_buffered_duration",    test_probe_buffers_the_declared_duration},
+        {"probe_recovers",             test_probe_recovers_after_a_stall},
+        {"probe_reference_bounds",     test_probe_reference_bounds},
+        {"probe_ring_wraps",           test_probe_ring_wraps},
+        {"probe_full_queue",           test_probe_survives_a_full_queue},
+        {"ring_wraps_around",          test_ring_wraps_around},
         {"probe_uuid",                 test_probe_uuid},
         {"recording_keeps_uuid",       test_recording_keeps_uuid},
         {"blackbox_snippets_share_uuid", test_blackbox_snippets_share_uuid},
