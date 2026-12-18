@@ -105,7 +105,13 @@ namespace rtm
                     }
 
                     auto p = std::make_unique<Parser>(std::move(io));
-                    p->load_header();
+                    std::string header_problem;
+                    p->set_message_sink([&header_problem](std::string const& message) { header_problem = message; });
+                    if (not p->load_header())
+                    {
+                        throw std::runtime_error(header_problem);
+                    }
+                    p->set_message_sink({});
                     if (not p->load_samples())
                     {
                         throw std::runtime_error("Failed");
