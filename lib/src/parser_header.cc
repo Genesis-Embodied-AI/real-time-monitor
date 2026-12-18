@@ -1,4 +1,5 @@
 #include <cinttypes>
+#include <cstdio>
 #include <cstring>
 
 #include "parser.h"
@@ -62,34 +63,76 @@ namespace rtm
 
     }
 
-    void Parser::load_header()
+    void Parser::print_message(std::string const& message)
     {
-        auto read_string =[&]()
+        printf("%s\n", message.c_str());
+    }
+
+    void Parser::set_message_sink(MessageSink sink)
+    {
+        sink_ = std::move(sink);
+        if (not sink_)
         {
-            uint16_t next_str_size;
-            io_->read(&next_str_size, sizeof(uint16_t));
+            sink_ = print_message;
+        }
+    }
+
+    void Parser::report(std::string const& message) const
+    {
+        sink_(message);
+    }
+
+    bool Parser::load_header()
+    {
+        bool complete = true;
+        auto read = [&](void* data, int64_t size)
+        {
+            if (complete and io_->read(data, size) != size)
+            {
+                complete = false;
+            }
+        };
+        auto read_string = [&]()
+        {
+            uint16_t next_str_size = 0;
+            read(&next_str_size, sizeof(uint16_t));
+            if (not complete)
+            {
+                return std::string{};
+            }
 
             std::vector<char> buffer;
             buffer.resize(next_str_size);
-            io_->read(buffer.data(), next_str_size);
-
+            read(buffer.data(), next_str_size);
             return std::string{buffer.begin(), buffer.end()};
         };
 
-        io_->read(&header_.major, 2);
-        io_->read(&header_.minor, 2);
+        read(&header_.major, 2);
+        read(&header_.minor, 2);
         io_->seek(8);
 
-        io_->read(&header_.data_section_offset, sizeof(uint64_t));
-        io_->read(header_.uuid.data(), header_.uuid.size());
-        io_->read(&header_.start_time, sizeof(nanoseconds));
+        read(&header_.data_section_offset, sizeof(uint64_t));
+        read(header_.uuid.data(), static_cast<int64_t>(header_.uuid.size()));
+        read(&header_.start_time, sizeof(nanoseconds));
 
         header_.process = read_string();
         header_.name = read_string();
 
         if (header_.major >= 2)
         {
-            io_->read(&header_.metadata_footer_offset, sizeof(int64_t));
+            read(&header_.metadata_footer_offset, sizeof(int64_t));
+        }
+
+        if (not complete)
+        {
+            report("Truncated header: the file is too short to be a recording.");
+            return false;
+        }
+        if (header_.major == 0 or header_.major > PROTOCOL_MAJOR)
+        {
+            report("Unknown format version " + std::to_string(header_.major) + "." + std::to_string(header_.minor)
+                   + ": not a recording, or written by a newer rtm.");
+            return false;
         }
 
         header_.original_name = header_.process;
@@ -98,6 +141,7 @@ namespace rtm
         header_.original_name += " (";
         header_.original_name += format_iso_timestamp(header_.start_time);
         header_.original_name += ')';
+        return true;
     }
 
     void Parser::print_header()

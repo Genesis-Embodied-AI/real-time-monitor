@@ -3,6 +3,7 @@
 
 #include <array>
 #include <chrono>
+#include <functional>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -19,16 +20,16 @@ namespace rtm
 {
     struct TickHeader
     {
-        uint16_t major;
-        uint16_t minor;
-        std::array<uint8_t, 16> uuid;
-        nanoseconds start_time;
+        uint16_t major{0};
+        uint16_t minor{0};
+        std::array<uint8_t, 16> uuid{};
+        nanoseconds start_time{0};
         std::string process;    // source of the data (i.e. a processus name)
         std::string name;       // name of the serie (i.e. a thread name)
         int64_t metadata_footer_offset{0};
         int64_t sentinel_pos{0};
-        uint64_t data_section_offset;
-        uint16_t data_version;
+        uint64_t data_section_offset{0};
+        uint16_t data_version{0};
         std::string original_name;
 
         int64_t needs_sentinel_repair() const
@@ -53,13 +54,27 @@ namespace rtm
         std::string_view process,
         std::string_view task);
 
+    struct StreamStop
+    {
+        bool unknown_command{false};
+        uint32_t command{0};
+        int64_t offset{0};          // Byte offset in the file
+        nanoseconds last_sample{};  // Time since header start. Later samples are lost.
+    };
+
     class Parser
     {
     public:
         Parser(std::unique_ptr<AbstractIO> io);
         ~Parser() = default;
 
-        void load_header();
+        // The sink has no UI dependency. Diagnostics default to stdout.
+        using MessageSink = std::function<void(std::string const&)>;
+        // An empty sink restores the default one, which prints to stdout.
+        void set_message_sink(MessageSink sink);
+
+        // Reports an error and returns false for short headers or unknown versions.
+        bool load_header();
         void print_header();
 
         // TODO: support begin/end
@@ -71,6 +86,7 @@ namespace rtm
 
         TickHeader const& header() const                   { return header_;    }
         TickMetadata const& metadata() const               { return metadata_;  }
+        StreamStop const& stream_stop() const              { return stream_stop_; }
         std::vector<nanoseconds> const& samples() const    { return samples_;   }
 
         std::vector<Point> generate_times_diff();
@@ -88,7 +104,11 @@ namespace rtm
         milliseconds_f up_max() const;      // only available after a call to generate_times_up
 
     private:
+        void report(std::string const& message) const;
+
         std::unique_ptr<AbstractIO> io_;
+        static void print_message(std::string const& message);
+        MessageSink sink_{print_message};
 
         TickHeader header_;
         TickMetadata metadata_;
@@ -99,6 +119,7 @@ namespace rtm
         milliseconds_f up_min_{nanoseconds::max()};
         milliseconds_f up_max_{-1ns};
         std::vector<nanoseconds> samples_;
+        StreamStop stream_stop_;
 
         struct PeriodUpdate
         {

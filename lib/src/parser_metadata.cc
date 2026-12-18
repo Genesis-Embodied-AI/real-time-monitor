@@ -1,4 +1,5 @@
 #include <cstring>
+#include <string>
 
 #include "parser.h"
 
@@ -20,7 +21,7 @@ namespace rtm
         uint32_t entry_count = 0;
         if (io_->read(&entry_count, sizeof(entry_count)) != sizeof(entry_count))
         {
-            printf("[Metadata] Truncated footer: missing entry_count\n");
+            report("[Metadata] Truncated footer: missing entry_count");
             return;
         }
 
@@ -31,22 +32,22 @@ namespace rtm
             if (io_->read(&key_id, sizeof(key_id)) != sizeof(key_id) or
                 io_->read(&payload_size, sizeof(payload_size)) != sizeof(payload_size))
             {
-                printf("[Metadata] Truncated footer at entry %u\n", i);
+                report("[Metadata] Truncated footer at entry " + std::to_string(i));
                 return;
             }
 
             if (payload_size > MAX_PAYLOAD_SIZE)
             {
-                printf("[Metadata] Payload size %u exceeds cap (%u) at entry %u — "
-                       "footer is likely corrupt, aborting.\n",
-                       payload_size, MAX_PAYLOAD_SIZE, i);
+                report("[Metadata] Payload size " + std::to_string(payload_size) + " exceeds cap ("
+                       + std::to_string(MAX_PAYLOAD_SIZE) + ") at entry " + std::to_string(i)
+                       + ": footer is likely corrupt, aborting.");
                 return;
             }
 
             std::vector<char> buf(payload_size);
             if (io_->read(buf.data(), payload_size) != static_cast<int64_t>(payload_size))
             {
-                printf("[Metadata] Truncated payload at entry %u\n", i);
+                report("[Metadata] Truncated payload at entry " + std::to_string(i));
                 return;
             }
 
@@ -75,7 +76,7 @@ namespace rtm
                 }
                 default:
                 {
-                    printf("[Metadata] Unknown key id: %u\n", key_id);
+                    report("[Metadata] Unknown key id: " + std::to_string(key_id));
                     break;
                 }
             }
