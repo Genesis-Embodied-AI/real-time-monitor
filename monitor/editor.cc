@@ -74,38 +74,51 @@ namespace rtm
         // ImGui::Shortcut() rather than raw IsKeyPressed so the key is
         // "claimed" — otherwise ImGui's built-in nav system also consumes
         // the arrow event in parallel and moves its nav focus ring.
-        if (not curves_.empty())
+        std::vector<std::size_t> const row_index = rows();
+        if (not row_index.empty())
         {
-            int new_idx = selected_idx_;
-            int last_idx = static_cast<int>(curves_.size()) - 1;
+            int selected_row = -1;
+            for (std::size_t r = 0; r < row_index.size(); ++r)
+            {
+                if (static_cast<int>(row_index[r]) == selected_idx_)
+                {
+                    selected_row = static_cast<int>(r);
+                }
+            }
+            int new_row = selected_row;
+            int last_row = static_cast<int>(row_index.size()) - 1;
 
             if (ImGui::Shortcut(ImGuiMod_Alt | ImGuiKey_DownArrow,
                                 ImGuiInputFlags_Repeat))
             {
-                if (selected_idx_ < 0)
+                if (selected_row < 0)
                 {
                     // No selection yet — Alt+Down enters the list at the top.
-                    new_idx = 0;
+                    new_row = 0;
                 }
                 else
                 {
-                    new_idx = std::min(selected_idx_ + 1, last_idx);
+                    new_row = std::min(selected_row + 1, last_row);
                 }
             }
             else if (ImGui::Shortcut(ImGuiMod_Alt | ImGuiKey_UpArrow,
                                      ImGuiInputFlags_Repeat))
             {
-                if (selected_idx_ < 0)
+                if (selected_row < 0)
                 {
                     // No selection yet — Alt+Up enters the list at the
                     // bottom, symmetric with Alt+Down entering at the top.
-                    new_idx = last_idx;
+                    new_row = last_row;
                 }
-                else if (selected_idx_ > 0)
+                else if (selected_row > 0)
                 {
-                    new_idx = selected_idx_ - 1;
+                    new_row = selected_row - 1;
                 }
-                // else (selected_idx_ == 0) stay at 0
+            }
+            int new_idx = selected_idx_;
+            if (new_row >= 0)
+            {
+                new_idx = static_cast<int>(row_index[static_cast<std::size_t>(new_row)]);
             }
             if (new_idx != selected_idx_)
             {
@@ -123,12 +136,12 @@ namespace rtm
         }
         ImGui::SameLine();
         char const* plural = "s";
-        if (curves_.size() == 1)
+        if (row_index.size() == 1)
         {
             plural = "";
         }
         ImGui::TextDisabled("%zu curve%s  |  Ctrl+S save  |  Alt+Up/Down navigate",
-                            curves_.size(), plural);
+                            row_index.size(), plural);
 
         // Bulk helper: prepend a prefix to every curve's display name in one
         // click. Useful for tagging a whole run (e.g. "run42_") at import time.
@@ -172,20 +185,29 @@ namespace rtm
 
     void Editor::draw_curve_list()
     {
-        for (std::size_t i = 0; i < curves_.size(); ++i)
+        for (std::size_t i : rows())
         {
             auto& curve = curves_[i];
             bool is_selected = (selected_idx_ == static_cast<int>(i));
 
-            std::string filename = std::filesystem::path(curve.path).filename().string();
             // Prefix dirty entries with "*" so the user can spot unsaved files
             // in the list without selecting them one by one.
             char const* dirty_marker = "  ";
-            if (curve.dirty)
+            if (unsaved(curve))
             {
                 dirty_marker = "* ";
             }
-            std::string label = dirty_marker + filename;
+            std::string label = dirty_marker;
+            std::size_t files = files_of(curve).size();
+            if (files > 1)
+            {
+                label += curve.diff->name() + "  [" + std::to_string(files) + " files]";
+            }
+            else
+            {
+                label += std::filesystem::path(curve.path).filename().string();
+            }
+            label += "##row" + std::to_string(i);
             if (ImGui::Selectable(label.c_str(), is_selected))
             {
                 selected_idx_ = static_cast<int>(i);
@@ -221,12 +243,20 @@ namespace rtm
         ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, transparent);
         ImGui::PushStyleColor(ImGuiCol_FrameBgActive,  transparent);
 
-        ImGui::TextUnformatted("File:");
-        ImGui::SameLine();
-        std::string filename = std::filesystem::path(curve.path).filename().string();
-        ImGui::SetNextItemWidth(name_width);
-        ImGui::InputText("##file", filename.data(), filename.size() + 1,
-                         ImGuiInputTextFlags_ReadOnly);
+        std::vector<std::size_t> const files = files_of(curve);
+        if (files.size() > 1)
+        {
+            ImGui::Text("Fused curve: %zu files, edits are saved to each of them", files.size());
+        }
+        else
+        {
+            ImGui::TextUnformatted("File:");
+            ImGui::SameLine();
+            std::string filename = std::filesystem::path(curve.path).filename().string();
+            ImGui::SetNextItemWidth(name_width);
+            ImGui::InputText("##file", filename.data(), filename.size() + 1,
+                             ImGuiInputTextFlags_ReadOnly);
+        }
 
         ImGui::TextUnformatted("Original name:");
         ImGui::SameLine();
@@ -237,6 +267,16 @@ namespace rtm
 
         ImGui::PopStyleColor(3);
         ImGui::PopStyleVar();
+
+        if (files.size() > 1 and ImGui::TreeNode("##fused_files", "Files (%zu)", files.size()))
+        {
+            for (std::size_t f : files)
+            {
+                ImGui::TextUnformatted(std::filesystem::path(curves_[f].path).filename().c_str());
+            }
+            ImGui::TreePop();
+        }
+
         ImGui::Separator();
         ImGui::Spacing();
 
@@ -250,12 +290,12 @@ namespace rtm
         {
             curve.diff->set_display_name(display);
             curve.up->set_display_name(display);
-            curve.dirty = true;
+            mark_dirty(curve);
         }
 
         if (ImGui::Checkbox("Visible by default", &curve.default_visible))
         {
-            curve.dirty = true;
+            mark_dirty(curve);
         }
 
         int32_t weight = curve.diff->display_weight();
@@ -266,7 +306,7 @@ namespace rtm
             curve.up->set_display_weight(weight);
             diff_plot_.sort_series();
             up_plot_.sort_series();
-            curve.dirty = true;
+            mark_dirty(curve);
         }
 
     }
@@ -285,6 +325,66 @@ namespace rtm
         save_metadata(file, curve.header, build_metadata(curve));
         curve.dirty = false;
         return true;
+    }
+
+    std::vector<std::size_t> Editor::rows() const
+    {
+        std::vector<std::size_t> result;
+        for (std::size_t i = 0; i < curves_.size(); ++i)
+        {
+            bool first = true;
+            for (std::size_t r : result)
+            {
+                if (curves_[r].diff == curves_[i].diff)
+                {
+                    first = false;
+                    break;
+                }
+            }
+            if (first)
+            {
+                result.push_back(i);
+            }
+        }
+        return result;
+    }
+
+    std::vector<std::size_t> Editor::files_of(CurveInfo const& curve) const
+    {
+        std::vector<std::size_t> result;
+        for (std::size_t i = 0; i < curves_.size(); ++i)
+        {
+            if (curves_[i].diff == curve.diff)
+            {
+                result.push_back(i);
+            }
+        }
+        return result;
+    }
+
+    bool Editor::unsaved(CurveInfo const& curve) const
+    {
+        for (auto const& other : curves_)
+        {
+            if (other.diff == curve.diff and other.dirty)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    void Editor::mark_dirty(CurveInfo const& curve)
+    {
+        bool default_visible = curve.default_visible;
+        for (auto& other : curves_)
+        {
+            if (other.diff == curve.diff)
+            {
+                other.dirty = true;
+                other.default_visible = default_visible;
+            }
+        }
     }
 
     void Editor::save_all()
@@ -330,7 +430,7 @@ namespace rtm
             std::string updated = prefix + current;
             curve.diff->set_display_name(updated);
             curve.up->set_display_name(updated);
-            curve.dirty = true;
+            mark_dirty(curve);
         }
     }
 
@@ -401,9 +501,9 @@ namespace rtm
         ImGui::Separator();
 
         std::size_t dirty_count = 0;
-        for (auto const& curve : curves_)
+        for (std::size_t i : rows())
         {
-            if (curve.dirty)
+            if (unsaved(curves_[i]))
             {
                 ++dirty_count;
             }

@@ -1,6 +1,7 @@
 #include <array>
 #include <cstring>
 #include <cstdio>
+#include <random>
 
 #include "commands.h"
 #include "parser.h"
@@ -9,6 +10,33 @@
 
 namespace rtm
 {
+    namespace
+    {
+        // RFC 9562 version 7: 48-bit big-endian Unix time in milliseconds, then random bits.
+        std::array<uint8_t, 16> generate_uuid_v7()
+        {
+            std::random_device device;
+            std::seed_seq seed{device(), device(), device(), device()};
+            std::mt19937_64 generator{seed};
+
+            std::array<uint8_t, 16> uuid;
+            for (std::size_t i = 0; i < uuid.size(); i += sizeof(uint64_t))
+            {
+                uint64_t bits = generator();
+                std::memcpy(uuid.data() + i, &bits, sizeof(bits));
+            }
+
+            uint64_t milliseconds = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(since_epoch()).count());
+            for (std::size_t i = 0; i < 6; ++i)
+            {
+                uuid[i] = static_cast<uint8_t>(milliseconds >> (40 - 8 * i));
+            }
+            uuid[6] = static_cast<uint8_t>((uuid[6] & 0x0F) | 0x70);
+            uuid[8] = static_cast<uint8_t>((uuid[8] & 0x3F) | 0x80);
+            return uuid;
+        }
+    }
+
     ProbeGuard::ProbeGuard(Probe& probe)
         : probe_(&probe)
     {
@@ -41,9 +69,9 @@ namespace rtm
     {
         io_ = std::move(io);
 
-        std::array<uint8_t, 16> uuid = {0}; // TODO
+        uuid_ = generate_uuid_v7();
         std::vector<uint8_t> header_buffer = build_tick_header(
-            uuid, process_start_time, process, task_name);
+            uuid_, process_start_time, process, task_name);
 
         io_->write(header_buffer.data(), header_buffer.size());
 

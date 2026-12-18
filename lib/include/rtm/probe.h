@@ -1,6 +1,7 @@
 #ifndef RTM_LIB_PROBE_H
 #define RTM_LIB_PROBE_H
 
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <memory>
@@ -45,6 +46,9 @@ namespace rtm
         void log(nanoseconds timestamp = since_epoch());
         void flush();
 
+        // Drawn by init(): every file recorded from this probe carries it in its header.
+        std::array<uint8_t, 16> const& uuid() const { return uuid_; }
+
     private:
         void update_reference(nanoseconds new_ref);
 
@@ -56,6 +60,7 @@ namespace rtm
         std::vector<uint32_t> samples_{};
 
         nanoseconds last_reference_{};
+        std::array<uint8_t, 16> uuid_{};
 
         std::unique_ptr<AbstractIO> io_{};
     };

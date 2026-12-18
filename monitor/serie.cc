@@ -27,23 +27,41 @@ namespace rtm
 
 
     Serie::Serie(std::string const& name, std::vector<Point>&& raw_serie, ImVec4 color)
+        : Serie(name, std::vector<std::vector<Point>>{std::move(raw_serie)}, color)
+    {
+    }
+
+    Serie::Serie(std::string const& name, std::vector<std::vector<Point>>&& segments, ImVec4 color)
         : color_{color}
         , name_{name}
     {
         static std::atomic<uint64_t> next_uid{0};
         uid_ = next_uid.fetch_add(1, std::memory_order_relaxed);
-        update_plot_id();
 
         nanoseconds t1 = since_epoch();
 
         auto cmp = [](Point const& a, Point const& b) { return a.x < b.x; };
-        if (not std::is_sorted(raw_serie.begin(), raw_serie.end(), cmp))
+        std::size_t size = 0;
+        for (auto& points : segments)
         {
-            std::stable_sort(raw_serie.begin(), raw_serie.end(), cmp);
+            if (points.empty())
+            {
+                continue;
+            }
+            if (not std::is_sorted(points.begin(), points.end(), cmp))
+            {
+                std::stable_sort(points.begin(), points.end(), cmp);
+            }
+            size += points.size();
+            Segment segment;
+            segment.data = MinMaxPyramid{std::move(points)};
+            segments_.push_back(std::move(segment));
         }
-
-        std::size_t size = raw_serie.size();
-        data_ = MinMaxPyramid{std::move(raw_serie)};
+        std::sort(segments_.begin(), segments_.end(), [](Segment const& a, Segment const& b)
+        {
+            return a.data.points().front().x < b.data.points().front().x;
+        });
+        update_plot_id();
 
         nanoseconds t2 = since_epoch();
         printf("indexed in %f ms (%zu)\n", duration_cast<milliseconds_f>(t2 - t1).count(), size);
@@ -64,9 +82,21 @@ namespace rtm
         update_plot_id();
     }
 
+    std::string Serie::label() const
+    {
+        std::string text = name();
+        if (segments_.size() > 1)
+        {
+            text += " [";
+            text += std::to_string(segments_.size());
+            text += " snippets]";
+        }
+        return text;
+    }
+
     void Serie::update_plot_id()
     {
-        plot_id_ = name();
+        plot_id_ = label();
         plot_id_ += "###";
         plot_id_ += name_;
         plot_id_ += '#';
@@ -78,79 +108,118 @@ namespace rtm
         return plot_id_;
     }
 
+    double Serie::last_x() const
+    {
+        double x = std::numeric_limits<double>::lowest();
+        for (auto const& segment : segments_)
+        {
+            x = std::max(x, segment.data.points().back().x);
+        }
+        return x;
+    }
+
     bool Serie::plot(bool visible, bool envelope)
     {
-        auto const& points = data_.points();
-        envelope_drawn_ = false;
-        drawn_ = nullptr;
-        drawn_count_ = 0;
-
         ImPlot::SetNextLineStyle(color_);
+        for (auto& segment : segments_)
+        {
+            segment.envelope_drawn = false;
+            segment.drawn = nullptr;
+            segment.drawn_count = 0;
+        }
 
-        if (points.empty() or not visible)
+        bool drawn = false;
+        bool downsampled = false;
+        if (visible)
+        {
+            ImPlotRect limits = ImPlot::GetPlotLimits();
+            std::size_t columns = static_cast<std::size_t>(std::max(1.0f, ImPlot::GetPlotSize().x));
+
+            for (auto& segment : segments_)
+            {
+                auto const& points = segment.data.points();
+                if (points.back().x < limits.X.Min or points.front().x > limits.X.Max)
+                {
+                    continue;
+                }
+                if (drawn)
+                {
+                    ImPlot::SetNextLineStyle(color_);
+                }
+                if (plot_segment(segment, limits, columns, envelope))
+                {
+                    downsampled = true;
+                }
+                drawn = true;
+            }
+        }
+
+        if (not drawn)
         {
             // Still submit the item so the legend entry exists and the HideNextItem() is consumed.
             ImPlot::PlotLine(plot_id_.c_str(), static_cast<double const*>(nullptr), static_cast<double const*>(nullptr), 0);
-            return false;
         }
+        return downsampled;
+    }
 
-        ImPlotRect limits = ImPlot::GetPlotLimits();
-        std::size_t columns = static_cast<std::size_t>(std::max(1.0f, ImPlot::GetPlotSize().x));
+    bool Serie::plot_segment(Segment& segment, ImPlotRect const& limits, std::size_t columns, bool envelope)
+    {
+        auto const& points = segment.data.points();
 
         std::size_t first;
         std::size_t last;
-        data_.visible_range(limits.X.Min, limits.X.Max, first, last);
+        segment.data.visible_range(limits.X.Min, limits.X.Max, first, last);
         std::size_t count = last - first;
 
         if (count <= columns * 4)
         {
             ImPlot::PlotLine(plot_id_.c_str(), &points[first].x, &points[first].y,
                 static_cast<int>(count), 0, 0, sizeof(Point));
-            drawn_ = &points[first];
-            drawn_count_ = count;
+            segment.drawn = &points[first];
+            segment.drawn_count = count;
             return false;
         }
 
-        envelope_drawn_ = envelope;
         if (envelope)
         {
-            if (envelope_x_min_ != limits.X.Min or envelope_x_max_ != limits.X.Max or envelope_columns_ != columns)
+            if (segment.envelope_x_min != limits.X.Min or segment.envelope_x_max != limits.X.Max or segment.envelope_columns != columns)
             {
-                data_.envelope(limits.X.Min, limits.X.Max, columns, envelope_);
-                envelope_x_min_ = limits.X.Min;
-                envelope_x_max_ = limits.X.Max;
-                envelope_columns_ = columns;
+                segment.data.envelope(limits.X.Min, limits.X.Max, columns, segment.envelope);
+                segment.envelope_x_min = limits.X.Min;
+                segment.envelope_x_max = limits.X.Max;
+                segment.envelope_columns = columns;
             }
             constexpr float BAND_ALPHA = 0.3f;
             constexpr int STRIDE = sizeof(MinMaxPyramid::Column);
-            MinMaxPyramid::Column const* columns_data = envelope_.data();
+            MinMaxPyramid::Column const* columns_data = segment.envelope.data();
             ImPlot::SetNextFillStyle(color_, BAND_ALPHA);
             ImPlot::PlotShaded(plot_id_.c_str(), &columns_data->x, &columns_data->min, &columns_data->max,
-                static_cast<int>(envelope_.size()), 0, 0, STRIDE);
+                static_cast<int>(segment.envelope.size()), 0, 0, STRIDE);
             constexpr float EDGE_ALPHA = 0.5f;
             ImVec4 edge = color_;
             edge.w = EDGE_ALPHA;
             ImPlot::SetNextLineStyle(edge, 1.0f);
             ImPlot::PlotLine(plot_id_.c_str(), &columns_data->x, &columns_data->max,
-                static_cast<int>(envelope_.size()), 0, 0, STRIDE);
+                static_cast<int>(segment.envelope.size()), 0, 0, STRIDE);
             ImPlot::SetNextLineStyle(color_);
             ImPlot::PlotLine(plot_id_.c_str(), &columns_data->x, &columns_data->mean,
-                static_cast<int>(envelope_.size()), 0, 0, STRIDE);
+                static_cast<int>(segment.envelope.size()), 0, 0, STRIDE);
+            segment.envelope_drawn = true;
             return true;
         }
 
-        if (reduced_x_min_ != limits.X.Min or reduced_x_max_ != limits.X.Max or reduced_columns_ != columns)
+        if (segment.reduced_x_min != limits.X.Min or segment.reduced_x_max != limits.X.Max or segment.reduced_columns != columns)
         {
-            data_.downsample(limits.X.Min, limits.X.Max, columns, reduced_);
-            reduced_x_min_ = limits.X.Min;
-            reduced_x_max_ = limits.X.Max;
-            reduced_columns_ = columns;
+            segment.data.downsample(limits.X.Min, limits.X.Max, columns, segment.reduced);
+            segment.reduced_x_min = limits.X.Min;
+            segment.reduced_x_max = limits.X.Max;
+            segment.reduced_columns = columns;
         }
 
-        ImPlot::PlotLine(plot_id_.c_str(), &reduced_.data()->x, &reduced_.data()->y,
-            static_cast<int>(reduced_.size()), 0, 0, sizeof(Point));
-        drawn_ = reduced_.data();
-        drawn_count_ = reduced_.size();
+        ImPlot::PlotLine(plot_id_.c_str(), &segment.reduced.data()->x, &segment.reduced.data()->y,
+            static_cast<int>(segment.reduced.size()), 0, 0, sizeof(Point));
+        segment.drawn = segment.reduced.data();
+        segment.drawn_count = segment.reduced.size();
         return true;
     }
 
@@ -229,25 +298,27 @@ namespace rtm
         };
 
         ImPlot::PushPlotClipRect();
-        if (envelope_drawn_)
+        for (auto const& segment : segments_)
         {
-            for (auto const& column : envelope_)
+            if (segment.envelope_drawn)
             {
-                double period = period_at(column.max_x);
-                if (period > 0 and column.max > period * factor)
+                for (auto const& column : segment.envelope)
                 {
-                    mark(column.x, column.max);
+                    double period = period_at(column.max_x);
+                    if (period > 0 and column.max > period * factor)
+                    {
+                        mark(column.x, column.max);
+                    }
                 }
+                continue;
             }
-        }
-        else
-        {
-            for (std::size_t i = 0; i < drawn_count_; ++i)
+            for (std::size_t i = 0; i < segment.drawn_count; ++i)
             {
-                double period = period_at(drawn_[i].x);
-                if (period > 0 and drawn_[i].y > period * factor)
+                Point const& point = segment.drawn[i];
+                double period = period_at(point.x);
+                if (period > 0 and point.y > period * factor)
                 {
-                    mark(drawn_[i].x, drawn_[i].y);
+                    mark(point.x, point.y);
                 }
             }
         }
@@ -256,8 +327,7 @@ namespace rtm
 
     void Serie::plot_deadline(double factor) const
     {
-        auto const& points = data_.points();
-        if (periods_.empty() or points.empty())
+        if (periods_.empty() or segments_.empty())
         {
             return;
         }
@@ -272,7 +342,7 @@ namespace rtm
         for (std::size_t i = 0; i < periods_.size(); ++i)
         {
             double x0 = periods_[i].x;
-            double x1 = points.back().x;
+            double x1 = last_x();
             if (i + 1 < periods_.size())
             {
                 x1 = periods_[i + 1].x;
@@ -283,20 +353,28 @@ namespace rtm
                 continue;
             }
 
-            if (i > 0 and periods_[i - 1].y > 0 and x0 >= limits.X.Min and x0 <= limits.X.Max)
+            // Only where the curve has data: nothing is drawn between fused snippets.
+            for (auto const& segment : segments_)
             {
-                ImVec2 from = ImPlot::PlotToPixels(x0, periods_[i - 1].y * factor);
-                ImVec2 to   = ImPlot::PlotToPixels(x0, y);
-                draw_dashed_vertical(draw_list, from.x, from.y, to.y, color_u32);
-            }
+                double begin = segment.data.points().front().x;
+                double end = segment.data.points().back().x;
 
-            double a = std::max(x0, limits.X.Min);
-            double b = std::min(x1, limits.X.Max);
-            if (a < b)
-            {
-                ImVec2 from = ImPlot::PlotToPixels(a, y);
-                ImVec2 to   = ImPlot::PlotToPixels(b, y);
-                draw_dashed_horizontal(draw_list, std::min(from.x, to.x), std::max(from.x, to.x), from.y, color_u32);
+                bool step_inside = x0 >= begin and x0 <= end;
+                if (i > 0 and periods_[i - 1].y > 0 and step_inside and x0 >= limits.X.Min and x0 <= limits.X.Max)
+                {
+                    ImVec2 from = ImPlot::PlotToPixels(x0, periods_[i - 1].y * factor);
+                    ImVec2 to   = ImPlot::PlotToPixels(x0, y);
+                    draw_dashed_vertical(draw_list, from.x, from.y, to.y, color_u32);
+                }
+
+                double a = std::max({x0, begin, limits.X.Min});
+                double b = std::min({x1, end, limits.X.Max});
+                if (a < b)
+                {
+                    ImVec2 from = ImPlot::PlotToPixels(a, y);
+                    ImVec2 to   = ImPlot::PlotToPixels(b, y);
+                    draw_dashed_horizontal(draw_list, std::min(from.x, to.x), std::max(from.x, to.x), from.y, color_u32);
+                }
             }
         }
         ImPlot::PopPlotClipRect();
@@ -304,8 +382,7 @@ namespace rtm
 
     bool Serie::find_highest_near(ImVec2 mouse_px, float radius_px, Point& out) const
     {
-        auto const& points = data_.points();
-        if (points.empty())
+        if (segments_.empty())
         {
             return false;
         }
@@ -319,96 +396,127 @@ namespace rtm
 
         auto cmp_low  = [](Point const& p, double x) { return p.x < x; };
         auto cmp_high = [](double x, Point const& p) { return x < p.x; };
-        auto begin = std::lower_bound(points.begin(), points.end(), x_lo, cmp_low);
-        auto end   = std::upper_bound(begin, points.end(), x_hi, cmp_high);
 
-        if (begin != end)
+        bool found = false;
+        for (auto const& segment : segments_)
         {
+            auto const& points = segment.data.points();
+            auto begin = std::lower_bound(points.begin(), points.end(), x_lo, cmp_low);
+            auto end   = std::upper_bound(begin, points.end(), x_hi, cmp_high);
+            if (begin == end)
+            {
+                continue;
+            }
+
             std::size_t min_index;
             std::size_t max_index;
-            data_.extrema(static_cast<std::size_t>(begin - points.begin()),
-                          static_cast<std::size_t>(end - points.begin()),
-                          min_index, max_index);
-            out = points[max_index];
+            segment.data.extrema(static_cast<std::size_t>(begin - points.begin()),
+                                 static_cast<std::size_t>(end - points.begin()),
+                                 min_index, max_index);
+            if (not found or points[max_index].y > out.y)
+            {
+                out = points[max_index];
+                found = true;
+            }
+        }
+        if (found)
+        {
             return true;
         }
 
         double x = ImPlot::PixelsToPlot(mouse_px).x;
-        auto it = std::lower_bound(points.begin(), points.end(), x, cmp_low);
-        if (it == points.end())
+        double best_dx = std::numeric_limits<double>::max();
+        for (auto const& segment : segments_)
         {
-            out = points.back();
-            return true;
+            auto const& points = segment.data.points();
+            auto it = std::lower_bound(points.begin(), points.end(), x, cmp_low);
+            if (it != points.end() and std::abs(it->x - x) < best_dx)
+            {
+                best_dx = std::abs(it->x - x);
+                out = *it;
+            }
+            if (it != points.begin() and std::abs(std::prev(it)->x - x) < best_dx)
+            {
+                best_dx = std::abs(std::prev(it)->x - x);
+                out = *std::prev(it);
+            }
         }
-        if (it != points.begin() and (x - std::prev(it)->x) < (it->x - x))
-        {
-            --it;
-        }
-        out = *it;
         return true;
     }
 
     Statistics Serie::compute_statistics(double begin, double end, double deadline_factor) const
     {
-        auto const& points = data_.points();
-        if (points.empty() or not (begin <= end))
+        if (segments_.empty() or not (begin <= end))
         {
             return Statistics{};
         }
 
         auto cmp_low  = [](Point const& p, double x) { return p.x < x; };
         auto cmp_high = [](double x, Point const& p) { return x < p.x; };
-        auto first = std::lower_bound(points.begin(), points.end(), begin, cmp_low);
-        auto last  = std::upper_bound(first, points.end(), end, cmp_high);
-        if (first == last)
-        {
-            return Statistics{};
-        }
+        auto cmp_period = [](double v, Point const& p) { return v < p.x; };
 
-        std::size_t min_index;
-        std::size_t max_index;
-        data_.extrema(static_cast<std::size_t>(first - points.begin()),
-                      static_cast<std::size_t>(last - points.begin()),
-                      min_index, max_index);
+        Statistics stats;
+        stats.min = std::numeric_limits<double>::max();
+        stats.max = std::numeric_limits<double>::lowest();
 
         // Welford: E[x^2] - E[x]^2 goes negative (NaN stddev) on near-constant data.
         double count = 0;
         double mean = 0;
         double m2 = 0;
         double square_sum = 0;
-
-        auto period_it = std::upper_bound(periods_.begin(), periods_.end(), first->x,
-            [](double v, Point const& p) { return v < p.x; });
-        double period = 0;
-        if (period_it != periods_.begin())
-        {
-            period = std::prev(period_it)->y;
-        }
         std::size_t late = 0;
 
-        for (auto it = first; it != last; ++it)
+        for (auto const& segment : segments_)
         {
-            while (period_it != periods_.end() and period_it->x <= it->x)
+            auto const& points = segment.data.points();
+            auto first = std::lower_bound(points.begin(), points.end(), begin, cmp_low);
+            auto last  = std::upper_bound(first, points.end(), end, cmp_high);
+            if (first == last)
             {
-                period = period_it->y;
-                ++period_it;
-            }
-            if (period > 0 and it->y > period * deadline_factor)
-            {
-                ++late;
+                continue;
             }
 
-            count += 1;
-            double delta = it->y - mean;
-            mean += delta / count;
-            m2 += delta * (it->y - mean);
-            square_sum += it->y * it->y;
+            std::size_t min_index;
+            std::size_t max_index;
+            segment.data.extrema(static_cast<std::size_t>(first - points.begin()),
+                                 static_cast<std::size_t>(last - points.begin()),
+                                 min_index, max_index);
+            stats.min = std::min(stats.min, points[min_index].y);
+            stats.max = std::max(stats.max, points[max_index].y);
+
+            auto period_it = std::upper_bound(periods_.begin(), periods_.end(), first->x, cmp_period);
+            double period = 0;
+            if (period_it != periods_.begin())
+            {
+                period = std::prev(period_it)->y;
+            }
+
+            for (auto it = first; it != last; ++it)
+            {
+                while (period_it != periods_.end() and period_it->x <= it->x)
+                {
+                    period = period_it->y;
+                    ++period_it;
+                }
+                if (period > 0 and it->y > period * deadline_factor)
+                {
+                    ++late;
+                }
+
+                count += 1;
+                double delta = it->y - mean;
+                mean += delta / count;
+                m2 += delta * (it->y - mean);
+                square_sum += it->y * it->y;
+            }
         }
 
-        Statistics stats;
+        if (count == 0)
+        {
+            return Statistics{};
+        }
+
         stats.valid = true;
-        stats.min = points[min_index].y;
-        stats.max = points[max_index].y;
         stats.average = mean;
         stats.rms = std::sqrt(square_sum / count);
         stats.standard_deviation = std::sqrt(m2 / count);

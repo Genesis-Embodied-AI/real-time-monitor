@@ -17,12 +17,10 @@ namespace rtm
         void draw();
 
     private:
-        struct LoadedFile
+        struct LoadedCurve
         {
-            std::string path;
-            int missing_major{0};
-            bool empty{false};
-            TickHeader header;
+            std::vector<std::string> paths;
+            std::vector<TickHeader> headers;
             TickMetadata metadata;
             std::shared_ptr<Serie> diff;
             std::shared_ptr<Serie> up;
@@ -34,11 +32,13 @@ namespace rtm
             nanoseconds end;
         };
 
-        // Thread-safe: touches no MainWindow state.
-        static LoadedFile parse_file(std::string const& path, ImVec4 color);
+        struct ParsedFile;
 
-        // Returns the number of protocol major versions the file is behind (0 when added).
-        int add_file(LoadedFile&& file);
+        // Thread-safe: touch no MainWindow state.
+        static ParsedFile parse_file(std::string const& path);
+        static LoadedCurve build_curve(std::vector<ParsedFile>&& files, ImVec4 color);
+        void add_curve(LoadedCurve&& curve);
+
         void draw_migration_modal();
 
         Plot diff_{"Times Diff", "jitter (ms)",  1.5f};

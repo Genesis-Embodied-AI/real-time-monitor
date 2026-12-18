@@ -183,7 +183,7 @@ namespace rtm
                 Statistics const& stats = stats_it->second;
 
                 // Create unique ID by combining name with index
-                std::string unique_id = serie.name() + "##" + std::to_string(i);
+                std::string unique_id = serie.label() + "##" + std::to_string(i);
 
                 ImGui::SetNextItemOpen(true, ImGuiCond_Once);
                 if (ImGui::TreeNode(unique_id.c_str()))
@@ -399,7 +399,7 @@ namespace rtm
                         format_duration(y_buf, sizeof(y_buf), milliseconds_f{closest_point.y}, 3);
 
                         ImGui::BeginTooltip();
-                        ImGui::Text("Serie: %s", closest_serie->name().c_str());
+                        ImGui::Text("Serie: %s", closest_serie->label().c_str());
                         ImGui::Separator();
                         ImGui::Text("x: %s", x_buf);
                         ImGui::Text("y: %s", y_buf);
