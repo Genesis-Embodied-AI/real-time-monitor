@@ -30,6 +30,10 @@ namespace rtm
     {
     public:
         Serie(std::string const& name, std::vector<Point>&& raw_serie, ImVec4 color);
+
+        // One segment per recording of the same source (e.g. blackbox snippets): each one is drawn
+        // as its own line under the same plot item, so nothing is drawn between them.
+        Serie(std::string const& name, std::vector<std::vector<Point>>&& segments, ImVec4 color);
         ~Serie() = default;
 
         // Returns true when downsampled. A hidden serie only registers its legend entry.
@@ -40,6 +44,10 @@ namespace rtm
         bool find_highest_near(ImVec2 mouse_px, float radius_px, Point& out) const;
 
         std::string const& name() const;
+
+        // name() plus a "[N snippets]" marker when the curve fuses several recordings.
+        std::string label() const;
+        std::size_t segment_count() const { return segments_.size(); }
         std::string const& original_name() const { return name_; }
 
         // "<display>###<original>#<uid>": stable across renames, unique across files sharing a task name.
@@ -60,6 +68,7 @@ namespace rtm
         // In every display: a small triangle above each late peak and a tick along the top of the plot.
         void plot_misses(double factor);
 
+
         Statistics compute_statistics(double begin, double end, double deadline_factor) const;
         ImVec4 const& color() const { return color_; }
 
@@ -74,20 +83,30 @@ namespace rtm
         uint64_t uid_;
         int32_t display_weight_{0};
 
-        MinMaxPyramid data_;
+        struct Segment
+        {
+            MinMaxPyramid data;
 
-        std::vector<Point> reduced_;
-        double reduced_x_min_{0};
-        double reduced_x_max_{0};
-        std::size_t reduced_columns_{0};
+            std::vector<Point> reduced;
+            double reduced_x_min{0};
+            double reduced_x_max{0};
+            std::size_t reduced_columns{0};
 
-        std::vector<MinMaxPyramid::Column> envelope_;
-        double envelope_x_min_{0};
-        double envelope_x_max_{0};
-        std::size_t envelope_columns_{0};
-        bool envelope_drawn_{false};
-        Point const* drawn_{nullptr};
-        std::size_t drawn_count_{0};
+            std::vector<MinMaxPyramid::Column> envelope;
+            double envelope_x_min{0};
+            double envelope_x_max{0};
+            std::size_t envelope_columns{0};
+            bool envelope_drawn{false};
+            Point const* drawn{nullptr};
+            std::size_t drawn_count{0};
+        };
+
+        bool plot_segment(Segment& segment, ImPlotRect const& limits, std::size_t columns, bool envelope);
+        double last_x() const;
+
+        // Sorted by their first point.
+        std::vector<Segment> segments_;
+
 
         std::vector<Point> periods_;
     };

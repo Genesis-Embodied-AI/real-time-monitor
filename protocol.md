@@ -69,7 +69,7 @@ This is a **breaking change**: v1 parsers cannot correctly read v2 files.
 | 0x0002 | 2  | `u16`  | **header_minor** | Header format minor version (= 0) |
 | 0x0004 | 4  | — | **padding** | Reserved / alignment |
 | 0x0008 | 8  | `u64` | **data_offset** | Offset to data section (aligned on 8B) |
-| 0x0010 | 16 | `bytes[16]` | **dataset_uuid** | Unique dataset identifier (UUID) |
+| 0x0010 | 16 | `bytes[16]` | **dataset_uuid** | Version 7 UUID (time-ordered: creation time in milliseconds, then random bits) drawn once per probe and kept in every file recorded from it, blackbox snippets included; all zero in older recordings |
 | 0x0020 | 8  | `u64` | **process_start_timestamp** | Process start time since epoch |
 | 0x0028 | 2  | `u16` | **Process name size** | Process name length (no '\0') |
 | 0x002A | N₁ | `char[N₁]` | **Process name** | ASCII string |

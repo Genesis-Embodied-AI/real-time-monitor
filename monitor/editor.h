@@ -50,6 +50,15 @@ namespace rtm
         // prefix are skipped.
         void apply_prefix_to_all(std::string const& prefix);
 
+        // Fused blackbox snippets share one curve: their files are edited together.
+        void mark_dirty(CurveInfo const& curve);
+
+        // Index in curves_ of the first file of each curve: the editor shows one row per curve.
+        std::vector<std::size_t> rows() const;
+        std::vector<std::size_t> files_of(CurveInfo const& curve) const;
+        // True when any file of the curve has unsaved metadata, e.g. a failed save on one snippet.
+        bool unsaved(CurveInfo const& curve) const;
+
         Plot& diff_plot_;
         Plot& up_plot_;
 

@@ -18,6 +18,10 @@ bool test_blackbox_backward_compat();
 bool test_blackbox_file_header();
 bool test_blackbox_period_change_before_trigger();
 
+bool test_probe_uuid();
+bool test_recording_keeps_uuid();
+bool test_blackbox_snippets_share_uuid();
+
 bool test_pyramid_extrema();
 bool test_pyramid_keeps_outliers();
 bool test_pyramid_visible_range();
@@ -44,6 +48,9 @@ int main()
         {"blackbox_backward_compat",   test_blackbox_backward_compat},
         {"blackbox_file_header",       test_blackbox_file_header},
         {"blackbox_period_change",     test_blackbox_period_change_before_trigger},
+        {"probe_uuid",                 test_probe_uuid},
+        {"recording_keeps_uuid",       test_recording_keeps_uuid},
+        {"blackbox_snippets_share_uuid", test_blackbox_snippets_share_uuid},
         {"pyramid_extrema",            test_pyramid_extrema},
         {"pyramid_keeps_outliers",     test_pyramid_keeps_outliers},
         {"pyramid_visible_range",      test_pyramid_visible_range},
