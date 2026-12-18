@@ -1,4 +1,6 @@
+#include <algorithm>
 #include <array>
+#include <cerrno>
 #include <cstring>
 #include <cstdio>
 #include <random>
@@ -48,19 +50,48 @@ namespace rtm
         probe_->log();
     }
 
-    Probe::Probe()
+    Probe::Probe(nanoseconds buffered)
+        : buffered_{buffered}
     {
-        samples_.reserve(MAX_SAMPLES);
     }
 
     Probe::~Probe()
     {
         if (io_ != nullptr)
         {
-            flush();
             uint32_t sentinel = ESCAPE | Command::DATA_STREAM_END;
-            io_->write(&sentinel, sizeof(sentinel));
+            if (queue_.free() >= sizeof(sentinel))
+            {
+                queue_.push(&sentinel, sizeof(sentinel));
+            }
+
+            // Off the RT path: give a busy reader a bounded chance to take the end of the stream.
+            nanoseconds const deadline = since_epoch() + 1s;
+            flush();
+            while (not queue_.empty() and since_epoch() < deadline)
+            {
+                sleep(1ms);
+                flush();
+            }
         }
+    }
+
+    template<typename T>
+    void Probe::queue_command(uint32_t command, T value)
+    {
+        uint32_t oob = ESCAPE | command;
+        std::size_t needed = sizeof(oob) + sizeof(value);
+        // Between a kept start and its end, leave room for the reference the end may need.
+        if (next_is_end_ and not dropping_pair_)
+        {
+            needed += REFERENCE_BYTES;
+        }
+        if (queue_.free() < needed)
+        {
+            return;
+        }
+        queue_.push(&oob, sizeof(oob));
+        queue_.push(&value, sizeof(value));
     }
 
     void Probe::init(std::string_view process, std::string_view task_name,
@@ -73,7 +104,14 @@ namespace rtm
         std::vector<uint8_t> header_buffer = build_tick_header(
             uuid_, process_start_time, process, task_name);
 
-        io_->write(header_buffer.data(), header_buffer.size());
+        // At least two batches, so that a writable IO always takes a pair.
+        std::size_t samples = 2 * MAX_SAMPLES;
+        if (task_period > 0ns)
+        {
+            samples = std::max(samples, static_cast<std::size_t>(2 * (buffered_ / task_period)));
+        }
+        queue_ = Ring(header_buffer.size() + samples * sizeof(uint32_t) + 2 * REFERENCE_BYTES);
+        queue_.push(header_buffer.data(), header_buffer.size());
 
         // Initial update of period/prio/ref
         update_period(task_period);
@@ -82,45 +120,60 @@ namespace rtm
 
     void Probe::update_priority(int32_t priority)
     {
-        flush();
         priority_ = priority;
-        write_command(*io_, Command::UPDATE_PRIORITY, priority_);
+        queue_command(Command::UPDATE_PRIORITY, priority_);
+        flush();
     }
 
     void Probe::update_period(nanoseconds period)
     {
-        flush();
         period_ = period;
-        write_command(*io_, Command::UPDATE_PERIOD, period);
+        queue_command(Command::UPDATE_PERIOD, static_cast<uint64_t>(period.count()));
+        flush();
     }
 
     void Probe::set_threshold(nanoseconds threshold)
     {
+        queue_command(Command::SET_THRESHOLD, static_cast<uint64_t>(threshold.count()));
         flush();
-        write_command(*io_, Command::SET_THRESHOLD, threshold);
-    }
-
-    void Probe::update_reference(nanoseconds new_ref)
-    {
-        flush();
-        last_reference_ = new_ref;
-        write_command(*io_, Command::UPDATE_REFERENCE, last_reference_);
     }
 
     void Probe::log(nanoseconds timestamp)
     {
         constexpr nanoseconds MAX_WINDOW = nanoseconds(ESCAPE);
 
-        nanoseconds relative_timestamp = timestamp - last_reference_;
-        if (relative_timestamp > MAX_WINDOW)
+        bool const is_end = next_is_end_;
+        next_is_end_ = not is_end;
+
+        // The recorder tells a start from an end by its rank in the stream: drop whole pairs.
+        // A kept pair may need a reference for its start and for its end.
+        if (not is_end)
         {
-            update_reference(timestamp);
-            return;
+            dropping_pair_ = queue_.free() < 2 * REFERENCE_BYTES;
         }
 
-        uint32_t sample = static_cast<uint32_t>(relative_timestamp.count());
-        samples_.push_back(sample);
-        if (samples_.size() > MAX_SAMPLES)
+        if (dropping_pair_)
+        {
+            ++dropped_samples_;
+        }
+        else
+        {
+            nanoseconds const relative_timestamp = timestamp - last_reference_;
+            // A sample word must stay below ESCAPE, and a clock step backward needs a new reference.
+            if (relative_timestamp >= MAX_WINDOW or relative_timestamp < 0ns)
+            {
+                last_reference_ = timestamp;
+                queue_command(Command::UPDATE_REFERENCE, static_cast<uint64_t>(last_reference_.count()));
+            }
+            else
+            {
+                uint32_t const sample = static_cast<uint32_t>(relative_timestamp.count());
+                queue_.push(&sample, sizeof(sample));
+            }
+        }
+
+        ++logged_;
+        if (logged_ >= MAX_SAMPLES)
         {
             flush();
         }
@@ -128,10 +181,26 @@ namespace rtm
 
     void Probe::flush()
     {
-        if (not samples_.empty())
+        logged_ = 0;
+        while (not queue_.empty())
         {
-            io_->write(samples_.data(), samples_.size() * sizeof(decltype(samples_)::value_type));
-            samples_.clear();
+            std::size_t const contiguous = queue_.contiguous();
+            int64_t const written = io_->write(queue_.front(), static_cast<int64_t>(contiguous));
+            if (written < 0)
+            {
+                // The reader is gone: nothing will take these bytes.
+                if (errno != EAGAIN and errno != EINTR)
+                {
+                    queue_.clear();
+                }
+                return;
+            }
+
+            queue_.pop(static_cast<std::size_t>(written));
+            if (static_cast<std::size_t>(written) < contiguous)
+            {
+                return;
+            }
         }
     }
 }

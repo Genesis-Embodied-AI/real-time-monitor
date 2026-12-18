@@ -6,6 +6,8 @@ add_executable(rtm_test
     blackbox_test.cc
     data_test.cc
     uuid_test.cc
+    probe_test.cc
+    ring_test.cc
 )
 target_link_libraries(rtm_test PRIVATE rtm Threads::Threads)
 

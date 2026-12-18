@@ -8,10 +8,14 @@
 
 namespace rtm
 {
-    static void set_nonblocking(int fd)
+    static std::error_code set_nonblocking(int fd)
     {
         int flags = fcntl(fd, F_GETFL, 0);
-        fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+        if (flags == -1 or fcntl(fd, F_SETFL, flags | O_NONBLOCK) == -1)
+        {
+            return from_errno(errno);
+        }
+        return {};
     }
 
     static void setup_address(std::string const& path, struct sockaddr_un& addr)
@@ -78,7 +82,11 @@ namespace rtm
 
         if (mode & access::Mode::NON_BLOCKING)
         {
-            set_nonblocking(socket_fd);
+            if (set_nonblocking(socket_fd))
+            {
+                ::close(socket_fd);
+                return nullptr;
+            }
         }
 
         return std::make_unique<LocalSocket>(socket_fd, mode | access::Mode::READ_WRITE);
@@ -114,11 +122,6 @@ namespace rtm
             return from_errno(errno);
         }
 
-        if (mode & access::Mode::NON_BLOCKING)
-        {
-            set_nonblocking(fd_);
-        }
-
         if (not local_path_.empty())
         {
             struct sockaddr_un addr;
@@ -128,6 +131,19 @@ namespace rtm
             {
                 auto rc = from_errno(errno);
                 ::close(fd_);
+                fd_ = -1;
+                return rc;
+            }
+        }
+
+        // After connect(): a non-blocking connect fails with EAGAIN while the listener's backlog is full.
+        if (mode & access::Mode::NON_BLOCKING)
+        {
+            auto rc = set_nonblocking(fd_);
+            if (rc)
+            {
+                ::close(fd_);
+                fd_ = -1;
                 return rc;
             }
         }
