@@ -2,6 +2,10 @@
 #include <array>
 #include <atomic>
 #include <cctype>
+#include <chrono>
+#include <cstdio>
+#include <exception>
+#include <filesystem>
 #include <map>
 #include <mutex>
 #include <thread>
@@ -13,6 +17,8 @@
 
 #include "main_window.h"
 #include "editor.h"
+#include "theme.h"
+#include "widgets.h"
 
 namespace rtm
 {
@@ -112,72 +118,97 @@ namespace rtm
         milliseconds_f up_max{};
         nanoseconds begin{};
         nanoseconds end{};
+        std::vector<LogMessage> messages;
     };
 
     MainWindow::ParsedFile MainWindow::parse_file(std::string const& path)
     {
-        static std::mutex print_mutex;
-
-        ParsedFile file;
-        file.path = path;
+        ParsedFile parsed;
+        parsed.path = path;
+        std::string file = std::filesystem::path(path).filename().string();
         try
         {
             auto io = std::make_unique<rtm::File>(path.c_str());
-            io->open(access::Mode::READ_ONLY);
+            std::error_code open_error = io->open(access::Mode::READ_ONLY);
+            if (open_error)
+            {
+                parsed.messages.push_back({LogLevel::error, file + ": cannot be opened: " + open_error.message()});
+                return parsed;
+            }
             Parser p{std::move(io)};
+            std::string header_problem;
+            p.set_message_sink([&parsed, &file, &header_problem](std::string const& message)
+            {
+                header_problem = message;
+                parsed.messages.push_back({LogLevel::warning, file + ": " + message});
+            });
             if (not p.load_header())
             {
-                printf("Invalid header, skipping: %s\n", path.c_str());
-                return file;
+                parsed.messages.clear();
+                parsed.messages.push_back({LogLevel::error, file + ": skipped: " + header_problem});
+                return parsed;
             }
-            file.header = p.header();
-            if (file.header.major < PROTOCOL_MAJOR)
+            parsed.header = p.header();
+            if (parsed.header.major < PROTOCOL_MAJOR)
             {
-                file.outdated = true;
-                return file;
-            }
-
-            {
-                std::lock_guard<std::mutex> lock{print_mutex};
-                p.print_header();
+                parsed.outdated = true;
+                return parsed;
             }
 
-            // Fewer than 3 samples gives an empty diff serie with sentinel bounds.
-            if (not p.load_samples() or p.samples().size() < 3)
+            // Below three samples, the empty diff series has sentinel bounds.
+            bool loaded = p.load_samples();
+            if (not loaded or p.samples().size() < 3)
             {
-                printf("Empty file, skipping: %s\n", path.c_str());
-                return file;
+                parsed.messages.push_back({LogLevel::warning, file + ": skipped, fewer than 3 samples."});
+                return parsed;
+            }
+            if (p.header().needs_sentinel_repair())
+            {
+                parsed.messages.push_back({LogLevel::info,
+                    file + ": no end-of-stream marker (the recorder stopped abruptly). Saving metadata repairs it."});
             }
             p.load_metadata();
 
             // load_samples() and load_metadata() complete the header (sentinel, data version) that saving needs.
-            file.header   = p.header();
-            file.metadata = p.metadata();
-            file.diff     = p.generate_times_diff();
-            file.up       = p.generate_times_up();
-            file.periods  = p.generate_periods();
-            file.diff_min = p.diff_min();
-            file.diff_max = p.diff_max();
-            file.up_min   = p.up_min();
-            file.up_max   = p.up_max();
-            file.begin    = p.begin();
-            file.end      = p.end();
-            file.loaded   = true;
+            parsed.header   = p.header();
+            parsed.metadata = p.metadata();
+            parsed.diff     = p.generate_times_diff();
+            parsed.up       = p.generate_times_up();
+            parsed.periods  = p.generate_periods();
+            parsed.diff_min = p.diff_min();
+            parsed.diff_max = p.diff_max();
+            parsed.up_min   = p.up_min();
+            parsed.up_max   = p.up_max();
+            parsed.begin    = p.begin();
+            parsed.end      = p.end();
+
+            TickHeader const& header = p.header();
+            char summary[512];
+            snprintf(summary, sizeof(summary), "%s: %s / %s, format v%u.%u, %zu samples over %.3f s",
+                     file.c_str(), header.process.c_str(), header.name.c_str(),
+                     static_cast<unsigned>(header.major), static_cast<unsigned>(header.minor),
+                     p.samples().size(), std::chrono::duration<double>(p.end() - p.begin()).count());
+            parsed.messages.push_back({LogLevel::info, summary});
+            parsed.loaded = true;
         }
         catch (std::exception const& e)
         {
-            printf("Cannot load %s: %s\n", path.c_str(), e.what());
+            parsed.messages.push_back({LogLevel::error, file + ": cannot be loaded: " + e.what()});
         }
-        return file;
+        return parsed;
     }
 
     MainWindow::LoadedCurve MainWindow::build_curve(std::vector<ParsedFile>&& files, ImVec4 color)
     {
         LoadedCurve curve;
-        for (auto const& file : files)
+        for (auto& file : files)
         {
             curve.paths.push_back(file.path);
             curve.headers.push_back(file.header);
+            for (auto& message : file.messages)
+            {
+                curve.messages.push_back(std::move(message));
+            }
         }
 
         std::stable_sort(files.begin(), files.end(),
@@ -202,11 +233,12 @@ namespace rtm
         std::size_t previous_size = 0;
         for (auto& file : files)
         {
-            // The same recording loaded twice (e.g. a folder and its backup) would double every sample.
             if (has_previous and file.begin == previous_begin and file.end == previous_end
                 and file.diff.size() == previous_size)
             {
-                printf("Duplicate recording, its samples are skipped: %s\n", file.path.c_str());
+                curve.messages.push_back({LogLevel::warning,
+                    std::filesystem::path(file.path).filename().string()
+                    + ": duplicate of another recording of this curve (same start, end and sample count), its samples are skipped."});
                 continue;
             }
             has_previous = true;
@@ -232,6 +264,16 @@ namespace rtm
             }
         }
 
+        auto indexing_start = std::chrono::steady_clock::now();
+        std::size_t points = 0;
+        for (auto const& segment : diff)
+        {
+            points += segment.size();
+        }
+        for (auto const& segment : up)
+        {
+            points += segment.size();
+        }
         curve.diff = std::make_shared<Serie>(name, std::move(diff), color);
         curve.diff->set_display_name(curve.metadata.display_name);
         curve.diff->set_display_weight(curve.metadata.display_weight);
@@ -241,11 +283,72 @@ namespace rtm
         curve.up->set_display_name(curve.metadata.display_name);
         curve.up->set_display_weight(curve.metadata.display_weight);
         curve.up->set_periods(std::move(periods));
+
+        double indexing_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - indexing_start).count();
+        char indexed[256];
+        snprintf(indexed, sizeof(indexed), "%s: %zu files, %zu points indexed in %.1f ms",
+                 name.c_str(), curve.paths.size(), points, indexing_ms);
+        curve.messages.push_back({LogLevel::info, indexed});
         return curve;
+    }
+
+    void MainWindow::add_parsed(std::vector<ParsedFile>&& files)
+    {
+        // Blackbox snippets of one source become one curve.
+        std::map<std::pair<std::array<uint8_t, 16>, std::string>, std::vector<ParsedFile>> sources;
+        for (auto& file : files)
+        {
+            if (file.outdated)
+            {
+                pending_migration_.push_back(file.path);
+            }
+            else if (file.loaded)
+            {
+                sources[source_key(file.header)].push_back(std::move(file));
+            }
+            else
+            {
+                for (auto& message : file.messages)
+                {
+                    log_.add(message.level, std::move(message.text));
+                }
+            }
+        }
+
+        std::vector<std::vector<ParsedFile>> groups;
+        std::vector<ImVec4> colors;
+        for (auto& source : sources)
+        {
+            groups.push_back(std::move(source.second));
+            colors.push_back(generate_random_color());
+        }
+
+        std::vector<LoadedCurve> loaded(groups.size());
+        run_parallel(groups.size(), [&](std::size_t i)
+        {
+            std::string file = std::filesystem::path(groups[i].front().path).filename().string();
+            try
+            {
+                loaded[i] = build_curve(std::move(groups[i]), colors[i]);
+            }
+            catch (std::exception const& e)
+            {
+                loaded[i].messages.push_back({LogLevel::error, file + ": cannot be loaded: " + e.what()});
+            }
+        });
+
+        for (auto& curve : loaded)
+        {
+            add_curve(std::move(curve));
+        }
     }
 
     void MainWindow::add_curve(LoadedCurve&& curve)
     {
+        for (auto& message : curve.messages)
+        {
+            log_.add(message.level, std::move(message.text));
+        }
         if (curve.diff == nullptr)
         {
             return;
@@ -287,45 +390,13 @@ namespace rtm
             parsed[i] = parse_file(detected_files[i]);
         });
 
-        // Blackbox snippets of one source become one curve.
-        std::map<std::pair<std::array<uint8_t, 16>, std::string>, std::vector<ParsedFile>> sources;
-        for (auto& file : parsed)
+        std::size_t before = diff_.size();
+        add_parsed(std::move(parsed));
+        std::size_t curves = diff_.size() - before;
+        log_.info("Loaded " + std::to_string(detected_files.size()) + " files as " + std::to_string(curves) + " curves.");
+        if (not pending_migration_.empty())
         {
-            if (file.outdated)
-            {
-                pending_migration_.push_back(file.path);
-            }
-            else if (file.loaded)
-            {
-                sources[source_key(file.header)].push_back(std::move(file));
-            }
-        }
-
-        std::vector<std::vector<ParsedFile>> groups;
-        std::vector<ImVec4> colors;
-        for (auto& source : sources)
-        {
-            groups.push_back(std::move(source.second));
-            colors.push_back(generate_random_color());
-        }
-
-        std::vector<LoadedCurve> loaded(groups.size());
-        run_parallel(groups.size(), [&](std::size_t i)
-        {
-            std::string first_path = groups[i].front().path;
-            try
-            {
-                loaded[i] = build_curve(std::move(groups[i]), colors[i]);
-            }
-            catch (std::exception const& e)
-            {
-                printf("Cannot load %s: %s\n", first_path.c_str(), e.what());
-            }
-        });
-
-        for (auto& curve : loaded)
-        {
-            add_curve(std::move(curve));
+            log_.info(std::to_string(pending_migration_.size()) + " files use format v1 and wait for migration.");
         }
 
         diff_.sort_series();
@@ -341,7 +412,7 @@ namespace rtm
 
         ImVec2 center = ImGui::GetMainViewport()->GetCenter();
         ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-        ImGui::SetNextWindowSize(ImVec2(520, 0), ImGuiCond_Appearing);
+        ImGui::SetNextWindowSize(ImVec2(ui::scaled(520.0f), 0.0f), ImGuiCond_Appearing);
 
         if (ImGui::BeginPopupModal("File Migration Required", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
         {
@@ -354,7 +425,7 @@ namespace rtm
             ImGui::Separator();
             ImGui::Spacing();
 
-            float list_height = std::min(200.0f, static_cast<float>(pending_migration_.size()) * 20.0f);
+            float list_height = std::min(ui::scaled(200.0f), static_cast<float>(pending_migration_.size()) * ImGui::GetTextLineHeightWithSpacing());
             ImGui::BeginChild("FileList", ImVec2(0, list_height), true);
             for (auto const& path : pending_migration_)
             {
@@ -366,18 +437,21 @@ namespace rtm
             ImGui::Separator();
             ImGui::Spacing();
 
-            if (ImGui::Button("Migrate", ImVec2(120, 0)))
+            if (ImGui::Button("Migrate", ImVec2(ui::scaled(120.0f), 0.0f)))
             {
                 for (auto const& path : pending_migration_)
                 {
+                    std::string file = std::filesystem::path(path).filename().string();
                     if (migrate_v1_to_v2(path))
                     {
-                        std::vector<ParsedFile> files;
-                        files.push_back(parse_file(path));
-                        if (files.front().loaded)
-                        {
-                            add_curve(build_curve(std::move(files), generate_random_color()));
-                        }
+                        log_.info(file + ": migrated to format v2.");
+                        std::vector<ParsedFile> migrated;
+                        migrated.push_back(parse_file(path));
+                        add_parsed(std::move(migrated));
+                    }
+                    else
+                    {
+                        log_.error(file + ": migration to format v2 failed; the file is unchanged.");
                     }
                 }
                 pending_migration_.clear();
@@ -388,7 +462,7 @@ namespace rtm
 
             ImGui::SameLine();
 
-            if (ImGui::Button("Skip", ImVec2(120, 0)))
+            if (ImGui::Button("Skip", ImVec2(ui::scaled(120.0f), 0.0f)))
             {
                 pending_migration_.clear();
                 ImGui::CloseCurrentPopup();
@@ -398,9 +472,72 @@ namespace rtm
         }
     }
 
+    bool MainWindow::request_quit()
+    {
+        if (editor_.dirty_count() == 0)
+        {
+            return true;
+        }
+        quit_prompt_ = true;
+        return false;
+    }
+
+    void MainWindow::draw_quit_modal()
+    {
+        constexpr char const* TITLE = "Unsaved metadata";
+        if (quit_after_save_ and not editor_.busy())
+        {
+            quit_confirmed_ = editor_.dirty_count() == 0;
+            quit_after_save_ = false;
+        }
+        if (quit_prompt_)
+        {
+            ImGui::OpenPopup(TITLE);
+            quit_prompt_ = false;
+        }
+
+        ImVec2 center = ImGui::GetMainViewport()->GetCenter();
+        ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+        if (not ImGui::BeginPopupModal(TITLE, nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+        {
+            return;
+        }
+
+        std::size_t dirty = editor_.dirty_count();
+        char text[128];
+        char const* plural = "s have";
+        if (dirty == 1)
+        {
+            plural = " has";
+        }
+        snprintf(text, sizeof(text), "%zu curve%s unsaved metadata changes.", dirty, plural);
+        ImGui::TextUnformatted(text);
+        ImGui::Spacing();
+
+        if (ui::button("Save and quit", ui::Look::primary, nullptr, "Write the changes into their files, then quit"))
+        {
+            editor_.save();
+            quit_after_save_ = true;
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine();
+        if (ui::button("Discard and quit", ui::Look::stop, nullptr, "Quit without writing the changes"))
+        {
+            quit_confirmed_ = true;
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine();
+        if (ui::button("Cancel", ui::Look::plain, nullptr, "Keep the viewer open") or ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+        {
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
+
     void MainWindow::draw()
     {
         draw_migration_modal();
+        draw_quit_modal();
 
         if (ImGui::BeginMenuBar())
         {
@@ -408,24 +545,21 @@ namespace rtm
             {
                 ImGui::MenuItem("Software anti-aliasing", nullptr,
                     &ImGui::GetStyle().AntiAliasedLines);
-                if (ImGui::MenuItem("Envelope display", nullptr, &envelope_))
+                ImGui::EndMenu();
+            }
+            if (ImGui::BeginMenu("Help"))
+            {
+                if (ImGui::MenuItem("Keyboard shortcuts", "?"))
                 {
-                    diff_.set_envelope(envelope_);
-                    up_.set_envelope(envelope_);
+                    shell_.open_shortcuts();
                 }
-                ImGui::SetItemTooltip("When a pixel holds many samples, draw their min-max band and mean instead of the exact line");
                 ImGui::EndMenu();
             }
             ImGui::EndMenuBar();
         }
 
-        if (ImGui::BeginTabBar("GraphsTabBar"))
-        {
-            diff_.draw();
-            up_.draw();
-            editor_.draw();
-            ImGui::EndTabBar();
-        }
+        shell_.draw();
+        end_shortcut_frame();
     }
 
 }

@@ -29,6 +29,7 @@
 #include "activity.h"
 #include "fonts.h"
 #include "main_window.h"
+#include "theme.h"
 
 namespace rtm { void request_redraw() { glfwPostEmptyEvent(); } }
 
@@ -109,13 +110,10 @@ int main(int argc, char* argv[])
         io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;      // Enable Gamepad Controls
     }
 
-    // Setup Dear ImGui style
     ImGui::StyleColorsDark();
-    //ImGui::StyleColorsLight();
+    rtm::ui::apply_theme(main_scale);
 
-    // Setup scaling
     ImGuiStyle& style = ImGui::GetStyle();
-    style.ScaleAllSizes(main_scale);        // Bake a fixed style scale. (until we have a solution for dynamic style scaling, changing this requires resetting Style + calling this again)
     style.FontScaleDpi = main_scale;        // Set initial font scale. (using io.ConfigDpiScaleFonts=true makes this unnecessary. We leave both here for documentation purpose)
 
     id <MTLDevice> device = MTLCreateSystemDefaultDevice();
@@ -153,6 +151,19 @@ int main(int argc, char* argv[])
             // - When io.WantCaptureKeyboard is true, do not dispatch keyboard input data to your main application, or clear/overwrite your copy of the keyboard data.
             // Generally you may always pass all inputs to dear imgui, and hide them from your application based on those two flags.
             glfwPollEvents();
+
+            if (glfwWindowShouldClose(window))
+            {
+                if (main_window.request_quit())
+                {
+                    break;
+                }
+                glfwSetWindowShouldClose(window, GLFW_FALSE);
+            }
+            if (main_window.quit_confirmed())
+            {
+                break;
+            }
 
             int width, height;
             glfwGetFramebufferSize(window, &width, &height);

@@ -28,6 +28,7 @@
 #include "activity.h"
 #include "fonts.h"
 #include "main_window.h"
+#include "theme.h"
 
 // A change in this counter between two loop iterations is the only signal
 // that distinguishes real input from a Wayland frame-callback wake.
@@ -219,13 +220,10 @@ int main(int argc, char* argv[])
         io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;      // Enable Gamepad Controls
     }
 
-    // Setup Dear ImGui style
     ImGui::StyleColorsDark();
-    //ImGui::StyleColorsLight();
+    rtm::ui::apply_theme(main_scale);
 
-    // Setup scaling
     ImGuiStyle& style = ImGui::GetStyle();
-    style.ScaleAllSizes(main_scale);        // Bake a fixed style scale. (until we have a solution for dynamic style scaling, changing this requires resetting Style + calling this again)
     style.FontScaleDpi = main_scale;        // Set initial font scale. (using io.ConfigDpiScaleFonts=true makes this unnecessary. We leave both here for documentation purpose)
     style.AntiAliasedLines = not hw_msaa;
 
@@ -277,6 +275,20 @@ int main(int argc, char* argv[])
         else
         {
             glfwWaitEventsTimeout(IDLE_WAIT_SECONDS);
+        }
+
+        if (glfwWindowShouldClose(window))
+        {
+            if (main_window.request_quit())
+            {
+                break;
+            }
+            glfwSetWindowShouldClose(window, GLFW_FALSE);
+            render_until = clock::now() + RENDER_AFTER_ACTIVITY;
+        }
+        if (main_window.quit_confirmed())
+        {
+            break;
         }
 
         if (glfwGetWindowAttrib(window, GLFW_ICONIFIED) != 0)
