@@ -1,3 +1,4 @@
+#include <cerrno>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -7,6 +8,7 @@
 #include "rtm/io/file.h"
 
 #include "commands.h"
+#include "error.h"
 #include "metadata.h"
 #include "parser.h"
 #include "serializer.h"
@@ -63,37 +65,73 @@ namespace rtm
         }
     }
 
-    void save_metadata(AbstractIO& io, TickHeader const& header, TickMetadata const& metadata)
+    namespace
+    {
+        std::error_code write_all(AbstractIO& io, void const* data, int64_t size)
+        {
+            int64_t written = io.write(data, size);
+            if (written < 0)
+            {
+                return from_errno(errno);
+            }
+            if (written != size)
+            {
+                return std::make_error_code(std::errc::io_error);
+            }
+            return {};
+        }
+    }
+
+    std::error_code save_metadata(AbstractIO& io, TickHeader const& header, TickMetadata const& metadata)
     {
         if (header.sentinel_pos <= 0)
         {
-            return;
+            return std::make_error_code(std::errc::invalid_argument);
         }
 
         std::vector<uint8_t> entries;
         uint32_t entry_count = serialize_entries(entries, metadata);
 
         int64_t footer_offset = header.sentinel_pos + 4;
-        io.seek(footer_offset);
-        io.write(&entry_count, sizeof(entry_count));
-        if (not entries.empty())
+        std::error_code ec = io.seek(footer_offset);
+        if (not ec)
         {
-            io.write(entries.data(), static_cast<int64_t>(entries.size()));
+            ec = write_all(io, &entry_count, sizeof(entry_count));
+        }
+        if (not ec and not entries.empty())
+        {
+            ec = write_all(io, entries.data(), static_cast<int64_t>(entries.size()));
         }
 
         int64_t new_size = footer_offset + 4 + static_cast<int64_t>(entries.size());
-        io.truncate(new_size);
-
-        io.seek(metadata_ptr_offset(header));
-        io.write(&footer_offset, sizeof(footer_offset));
-        io.sync();
+        if (not ec)
+        {
+            ec = io.truncate(new_size);
+        }
+        if (not ec)
+        {
+            ec = io.seek(metadata_ptr_offset(header));
+        }
+        if (not ec)
+        {
+            ec = write_all(io, &footer_offset, sizeof(footer_offset));
+        }
+        if (not ec)
+        {
+            ec = io.sync();
+        }
+        return ec;
     }
 
-    void repair_sentinel(AbstractIO& io, int64_t eof_pos)
+    std::error_code repair_sentinel(AbstractIO& io, int64_t eof_pos)
     {
-        io.seek(eof_pos);
+        std::error_code ec = io.seek(eof_pos);
+        if (ec)
+        {
+            return ec;
+        }
         uint32_t sentinel = ESCAPE | Command::DATA_STREAM_END;
-        io.write(&sentinel, sizeof(sentinel));
+        return write_all(io, &sentinel, sizeof(sentinel));
     }
 
     namespace
