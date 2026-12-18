@@ -1,0 +1,65 @@
+[project]
+site_name = "Real-Time Monitor"
+site_description = "Record the timing of real-time loops and find their latency outliers."
+site_url = "https://genesis-embodied-ai.github.io/real-time-monitor/"
+repo_url = "https://github.com/Genesis-Embodied-AI/real-time-monitor"
+repo_name = "Genesis-Embodied-AI/real-time-monitor"
+edit_uri = "edit/main/docs/"
+docs_dir = "docs"
+site_dir = "build/docs-site"
+exclude_docs = "USAGE.md"
+
+nav = [
+  { "Home" = "index.md" },
+  { "Get started" = [
+    { "Installation" = "get-started/installation.md" },
+  ] },
+  { "User guide" = [
+    { "Instrument a loop" = "user-guide/probe.md" },
+    { "Record" = "user-guide/recorder.md" },
+    { "Analyze in the viewer" = "user-guide/viewer.md" },
+  ] },
+  { "Reference" = [
+    { "File format" = "reference/file-format.md" },
+    { "How the viewer downsamples" = "reference/downsampling.md" },
+  ] },
+]
+
+[project.theme]
+name = "material"
+features = [
+  "navigation.tabs",
+  "navigation.sections",
+  "navigation.top",
+  "navigation.footer",
+  "search.suggest",
+  "search.highlight",
+  "content.code.copy",
+  "content.tabs.link",
+  "content.action.edit",
+]
+
+[[project.theme.palette]]
+scheme = "default"
+toggle.icon = "lucide/sun"
+toggle.name = "Switch to dark mode"
+
+[[project.theme.palette]]
+scheme = "slate"
+toggle.icon = "lucide/moon"
+toggle.name = "Switch to light mode"
+
+[project.markdown_extensions]
+admonition = {}
+attr_list = {}
+md_in_html = {}
+tables = {}
+toc.permalink = true
+pymdownx.details = {}
+pymdownx.highlight = {}
+pymdownx.inlinehilite = {}
+pymdownx.snippets = { base_path = ["."], check_paths = true }
+pymdownx.superfences.custom_fences = [
+  { name = "mermaid", class = "mermaid", format = "pymdownx.superfences.fence_code_format" },
+]
+pymdownx.tabbed = { alternate_style = true }
