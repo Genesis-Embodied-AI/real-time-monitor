@@ -5,7 +5,9 @@
 #include <string>
 #include <vector>
 
+#include "rtm/metadata.h"
 #include "rtm/parser.h"
+#include "log.h"
 #include "plot.h"
 
 namespace rtm
@@ -20,53 +22,62 @@ namespace rtm
         // True when the editor's in-memory metadata differs from the copy on
         // disk (i.e. the user edited a field but has not pressed Save yet).
         bool dirty = false;
+        // Last metadata on disk for this file.
+        TickMetadata saved;
+        // Last metadata shared by all files of this curve.
+        TickMetadata baseline;
     };
 
     class Editor
     {
     public:
-        Editor(Plot& diff, Plot& up);
+        Editor(Plot& diff, Plot& up, Log& log);
 
         void add_curve(std::string const& path, TickHeader const& header,
                        std::shared_ptr<Serie> diff, std::shared_ptr<Serie> up,
                        bool default_visible = true);
-        void draw();
+
+        std::vector<CurveInfo>& curves() { return curves_; }
+        std::vector<CurveInfo> const& curves() const { return curves_; }
+
+        void set_display_name(CurveInfo& curve, std::string const& name);
+        void set_display_weight(CurveInfo& curve, int32_t weight);
+        void set_default_visible(CurveInfo& curve, bool visible);
+        bool read_only(CurveInfo const& curve) const;
+        char const* read_only_reason(CurveInfo const& curve) const;
+        // Fused snippets count once.
+        std::size_t dirty_count() const;
+
+        // Each row indexes the first file of a curve.
+        std::vector<std::size_t> rows() const;
+        std::vector<std::size_t> files_of(CurveInfo const& curve) const;
+        // One unsaved snippet makes the whole curve unsaved.
+        bool unsaved(CurveInfo const& curve) const;
+
+        void save();
+        void revert();
+        bool busy() const { return not pending_repairs_.empty() or not save_errors_.empty(); }
+        // Call every frame.
+        void draw_modals();
 
     private:
-        void draw_curve_list();
-        void draw_detail_panel();
         void draw_repair_modal();
         void draw_error_modal();
-        void draw_status_bar();
         void save_all();
         // Attempts to open `curve.path` read-write and persist metadata.
         // Returns true on success; on failure, appends the filename + reason
         // to save_errors_ so the user is notified via the error modal.
-        bool save_curve(CurveInfo& curve);
-        // Prepends `prefix` to every curve's display_name. If a curve has no
-        // display_name override yet, the prefix is applied on top of its
-        // original_name so the resulting label matches what was shown.
-        // Idempotent: curves whose effective name already starts with the
-        // prefix are skipped.
-        void apply_prefix_to_all(std::string const& prefix);
+        // Positive repair_at gives the offset for the missing end marker.
+        bool save_curve(CurveInfo& curve, int64_t repair_at);
+        void update_baselines();
 
-        // Fused blackbox snippets share one curve: their files are edited together.
         void mark_dirty(CurveInfo const& curve);
-
-        // Index in curves_ of the first file of each curve: the editor shows one row per curve.
-        std::vector<std::size_t> rows() const;
-        std::vector<std::size_t> files_of(CurveInfo const& curve) const;
-        // True when any file of the curve has unsaved metadata, e.g. a failed save on one snippet.
-        bool unsaved(CurveInfo const& curve) const;
 
         Plot& diff_plot_;
         Plot& up_plot_;
+        Log& log_;
 
         std::vector<CurveInfo> curves_;
-        int selected_idx_ = -1;
-        // Set when a keyboard shortcut changes selected_idx_ so the list can
-        // scroll the newly-selected row into view on the current frame.
-        bool scroll_to_selected_ = false;
 
         // Curves that require sentinel repair before metadata can be written,
         // collected during save_all() and resolved by the repair modal.
@@ -80,9 +91,6 @@ namespace rtm
         // Error messages accumulated during the most recent save pass, shown
         // to the user via draw_error_modal(). Cleared when the user dismisses.
         std::vector<std::string> save_errors_;
-
-        // Input buffer for the "prefix all display names" bulk helper.
-        char prefix_buf_[128] = {};
     };
 }
 

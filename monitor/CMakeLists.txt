@@ -81,14 +81,28 @@ add_custom_command(
 
 set(MONITOR_SRCS
     ${OS_MAIN_SOURCE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/curve_list.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/distribution.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/editor.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/envelope.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/inspector.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/log.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/log_page.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/main_window.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/metadata_page.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/overview.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/plot.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/serie.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/shell.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/spikes.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/theme.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/widgets.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/workspace.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/fonts.cc
     ${RTM_BUNDLED_FONTS_CC}
     )
 add_executable(rtm_gui ${MONITOR_SRCS})
+set_target_properties(rtm_gui implot PROPERTIES CXX_STANDARD 23)
 target_include_directories(rtm_gui PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(rtm_gui PRIVATE implot rtm argparse::argparse)
 
