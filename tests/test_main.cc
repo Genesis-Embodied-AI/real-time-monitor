@@ -30,6 +30,7 @@ bool test_probe_reference_bounds();
 bool test_probe_ring_wraps();
 bool test_probe_survives_a_full_queue();
 bool test_ring_wraps_around();
+bool test_recorder_ignores_dropped_samples();
 
 bool test_probe_uuid();
 bool test_recording_keeps_uuid();
@@ -73,6 +74,7 @@ int main()
         {"probe_ring_wraps",           test_probe_ring_wraps},
         {"probe_full_queue",           test_probe_survives_a_full_queue},
         {"ring_wraps_around",          test_ring_wraps_around},
+        {"recorder_ignores_drops",     test_recorder_ignores_dropped_samples},
         {"probe_uuid",                 test_probe_uuid},
         {"recording_keeps_uuid",       test_recording_keeps_uuid},
         {"blackbox_snippets_share_uuid", test_blackbox_snippets_share_uuid},

@@ -89,6 +89,9 @@ namespace rtm
         StreamStop const& stream_stop() const              { return stream_stop_; }
         std::vector<nanoseconds> const& samples() const    { return samples_;   }
 
+        // Index in samples() of each sample that follows dropped samples.
+        std::vector<std::size_t> const& gaps() const       { return gaps_;      }
+
         std::vector<Point> generate_times_diff();
         std::vector<Point> generate_times_up();
 
@@ -127,6 +130,9 @@ namespace rtm
             nanoseconds period;
         };
         std::vector<PeriodUpdate> period_updates_;
+
+        // Index of each start that follows dropped samples.
+        std::vector<std::size_t> gaps_;
     };
 }
 

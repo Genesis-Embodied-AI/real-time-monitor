@@ -335,6 +335,14 @@ namespace rtm
                     continue;
                 }
 
+                if (raw & Command::SAMPLES_DROPPED)
+                {
+                    // The next start follows dropped samples: its interval to the last start is not a cycle.
+                    client.has_prev_start = false;
+                    route(elem_start, static_cast<std::size_t>(pos - elem_start));
+                    continue;
+                }
+
                 if (raw & Command::UPDATE_PERIOD)
                 {
                     if (pos + sizeof(uint64_t) > buf_end)

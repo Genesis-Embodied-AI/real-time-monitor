@@ -149,7 +149,20 @@ namespace rtm
         // A kept pair may need a reference for its start and for its end.
         if (not is_end)
         {
-            dropping_pair_ = queue_.free() < 2 * REFERENCE_BYTES;
+            bool const after_drop = dropping_pair_;
+            uint32_t const marker = ESCAPE | Command::SAMPLES_DROPPED;
+            std::size_t needed = 2 * REFERENCE_BYTES;
+            if (after_drop)
+            {
+                needed += sizeof(marker);
+            }
+            dropping_pair_ = queue_.free() < needed;
+
+            // So that no interval is read across the dropped samples.
+            if (after_drop and not dropping_pair_)
+            {
+                queue_.push(&marker, sizeof(marker));
+            }
         }
 
         if (dropping_pair_)

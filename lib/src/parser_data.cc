@@ -111,6 +111,12 @@ namespace rtm
                         continue;
                     }
 
+                    if (raw_sample & Command::SAMPLES_DROPPED)
+                    {
+                        gaps_.push_back(samples_.size());
+                        continue;
+                    }
+
                     if (raw_sample & Command::UPDATE_PRIORITY)
                     {
                         if (not check_boundary(sizeof(int32_t)))
@@ -187,8 +193,19 @@ namespace rtm
 
         nanoseconds y_min = nanoseconds::max();
         nanoseconds y_max = nanoseconds::min();
+        std::size_t gap = 0;
         for (std::size_t i = 2; i < samples_.size(); i += 2)
         {
+            while (gap < gaps_.size() and gaps_[gap] <= i - 2)
+            {
+                ++gap;
+            }
+            // Dropped samples sit between these two starts: their distance is not a cycle.
+            if (gap < gaps_.size() and gaps_[gap] <= i)
+            {
+                continue;
+            }
+
             nanoseconds y = samples_[i] - samples_[i - 2];
             y_min = std::min(y_min, y);
             y_max = std::max(y_max, y);

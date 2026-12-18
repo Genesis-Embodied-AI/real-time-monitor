@@ -122,6 +122,14 @@ namespace rtm
             .def_prop_ro("process", [](Parser &p) {return p.header().process;})
             .def_prop_ro("start_time", [](Parser &p) {return p.header().start_time;})
             .def("samples", &Parser::samples)
+            .def("gaps", [](Parser &p) {
+                nb::list gaps;
+                for (std::size_t index : p.gaps())
+                {
+                    gaps.append(index);
+                }
+                return gaps;
+                })
             .def("generate_times_diff", [](Parser &p) {
                 return split_point_vector(p.generate_times_diff());
                 })

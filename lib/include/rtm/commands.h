@@ -11,7 +11,7 @@ namespace rtm
     using std::chrono::nanoseconds;
 
     constexpr uint16_t PROTOCOL_MAJOR = 2;
-    constexpr uint16_t PROTOCOL_MINOR = 0;
+    constexpr uint16_t PROTOCOL_MINOR = 1;
 
     constexpr uint32_t ESCAPE = (1u << 31);
     enum Command
@@ -21,6 +21,7 @@ namespace rtm
         UPDATE_REFERENCE = (1 << 2),
         SET_THRESHOLD    = (1 << 3),
         DATA_STREAM_END  = (1 << 4),
+        SAMPLES_DROPPED  = (1 << 5),    // no payload: the probe dropped samples before the next start
     };
 
     template<typename T>

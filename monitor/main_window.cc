@@ -155,11 +155,15 @@ namespace rtm
                 return parsed;
             }
 
-            // Below three samples, the empty diff series has sentinel bounds.
+            // An empty diff series has sentinel bounds: fewer than 3 samples, or only intervals across dropped samples.
             bool loaded = p.load_samples();
-            if (not loaded or p.samples().size() < 3)
+            if (loaded)
             {
-                parsed.messages.push_back({LogLevel::warning, file + ": skipped, fewer than 3 samples."});
+                parsed.diff = p.generate_times_diff();
+            }
+            if (parsed.diff.empty())
+            {
+                parsed.messages.push_back({LogLevel::warning, file + ": skipped, no interval between two iterations."});
                 return parsed;
             }
             if (p.header().needs_sentinel_repair())
@@ -172,7 +176,6 @@ namespace rtm
             // load_samples() and load_metadata() complete the header (sentinel, data version) that saving needs.
             parsed.header   = p.header();
             parsed.metadata = p.metadata();
-            parsed.diff     = p.generate_times_diff();
             parsed.up       = p.generate_times_up();
             parsed.periods  = p.generate_periods();
             parsed.diff_min = p.diff_min();

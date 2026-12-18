@@ -211,6 +211,13 @@ bool test_probe_recovers_after_a_stall()
         CHECK(samples[i + 1] - samples[i] == 100us, "every kept sample should still pair a start with its end");
     }
     CHECK(samples.back() == 20ms + (2 * PAIRS - 1) * 1ms + 100us, "logging should resume after the stall");
+
+    auto const diff = parser.generate_times_diff();
+    CHECK(diff.size() == samples.size() / 2 - 2, "only the interval across the one stall should be left out");
+    for (auto const& point : diff)
+    {
+        CHECK(point.y < 1.5, "no interval should be read across the dropped samples");
+    }
     return true;
 }
 
@@ -323,5 +330,46 @@ bool test_probe_survives_a_full_queue()
     parser.load_header();
     CHECK(parser.load_samples(), "failed to load samples");
     CHECK(parser.samples().size() == 2 * NUM_SAMPLES, "every sample should be read back");
+    return true;
+}
+
+bool test_recorder_ignores_dropped_samples()
+{
+    auto dir = fresh_dir("rtm_test_probe_gap_recorder");
+    auto stream_path = dir / "stream.bin";
+    auto out_dir = dir / "out";
+    fs::create_directories(out_dir);
+
+    uint64_t dropped = 0;
+    {
+        auto io = std::make_unique<ThrottledFile>(stream_path.string());
+        CHECK(not io->open(access::Mode::WRITE_ONLY | access::Mode::TRUNCATE), "cannot open the sink");
+        ThrottledFile* sink = io.get();
+
+        // A steady 1 ms loop that never misses its period, behind an IO that stalls for 5 s.
+        Probe probe;
+        probe.init("test_process", "test_task", START, 1ms, 42, std::move(io));
+        probe.set_threshold(5ms);
+        for (int64_t i = 0; i < 10'000; ++i)
+        {
+            sink->blocked = (i >= 2'000) and (i < 7'000);
+            probe.log(START + 20ms + i * 1ms);
+            probe.log(START + 20ms + i * 1ms + 100us);
+        }
+        dropped = probe.dropped_samples();
+    }
+    CHECK(dropped > 0, "the stall should drop samples");
+
+    // The recorder reads the stream as a client: dropped samples are no reason for a dump.
+    Recorder recorder(out_dir.string(), 1s, 1s);
+    auto client = std::make_unique<File>(stream_path.string());
+    CHECK(not client->open(access::Mode::READ_ONLY), "cannot open the stream");
+    recorder.add_client(std::move(client));
+    for (uintmax_t read = 0; read < fs::file_size(stream_path) + 4096; read += 2048)
+    {
+        recorder.process();
+    }
+
+    CHECK(find_tick_file(out_dir).empty(), "a steady loop should not trigger a blackbox dump");
     return true;
 }

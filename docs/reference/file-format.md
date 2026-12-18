@@ -2,7 +2,7 @@
 
 A `.tick` file holds the timestamps of one probe. The probe writes the same bytes to a file or
 to a socket; the recorder stores them as they come. This page summarizes the format version
-2.0. The full specification, with byte diagrams, is
+2.1. The full specification, with byte diagrams, is
 [`protocol.md`](https://github.com/Genesis-Embodied-AI/real-time-monitor/blob/main/protocol.md)
 at the root of the repository.
 
@@ -25,7 +25,7 @@ All values are little-endian.
 | Offset | Size | Type | Field |
 |:-------|:-----|:-----|:------|
 | 0x00 | 2 | `u16` | `header_major` = 2 |
-| 0x02 | 2 | `u16` | `header_minor` = 0 |
+| 0x02 | 2 | `u16` | `header_minor` = 1 |
 | 0x04 | 4 | | padding |
 | 0x08 | 8 | `u64` | `data_offset`: offset of the data section, a multiple of 8 |
 | 0x10 | 16 | `bytes[16]` | dataset UUID: version 7 (creation time, then random bits), one per probe, kept in every blackbox snippet; all zero in older files |
@@ -57,11 +57,16 @@ stream of `u32` words:
 | `0x80000004` | `u64` ns since epoch | Update the reference. Counts as a timestamp. |
 | `0x80000008` | `u64` ns | Set the blackbox threshold, 0 disables it |
 | `0x80000010` | none | End of the data stream |
+| `0x80000020` | none | The probe dropped samples before the next timestamp, a start (2.1) |
 
 The stream starts with a period, a priority and a reference command, in any order, and an
 optional threshold, before the first timestamp. Timestamps alternate: start of an
 iteration, end of the iteration. A 31-bit delta covers about 2.1 s, so the probe writes a new
 reference at least that often.
+
+A probe whose reader stalls drops samples in whole start/end pairs rather than wait. It
+writes `SAMPLES_DROPPED` before the first start it keeps, so the interval from the last start
+before the gap is not read as one iteration.
 
 The stream ends at the first `DATA_STREAM_END`; later copies are ignored. A file without
 one, after a crash for example, is read up to its end. A file must have the marker before
@@ -92,7 +97,8 @@ p = Parser("20261218T090622Z_my_app_control_loop.tick")
 print(p.process, p.name, p.start_time)
 
 t = [s.total_seconds() for s in p.samples()]  # start, end, start, end, ...
+gaps = set(p.gaps())  # starts that follow dropped samples
 busy = [(t[i + 1] - t[i]) * 1e3 for i in range(0, len(t) - 1, 2)]
-period = [(t[i] - t[i - 2]) * 1e3 for i in range(2, len(t), 2)]
+period = [(t[i] - t[i - 2]) * 1e3 for i in range(2, len(t), 2) if i not in gaps]
 print(f"worst period {max(period):.3f} ms, worst busy {max(busy):.3f} ms")
 ```
