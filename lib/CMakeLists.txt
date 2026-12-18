@@ -17,6 +17,7 @@ set(LIB_SRCS
     ${CMAKE_CURRENT_SOURCE_DIR}/src/probe.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/src/probe_factory.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/src/recorder.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/ring.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/src/serializer.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/src/os/time.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/src/os/posix/time.cc

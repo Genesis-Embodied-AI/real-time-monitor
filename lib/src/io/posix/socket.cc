@@ -14,7 +14,12 @@ namespace rtm
 
     int64_t AbstractSocket::write(void const* data, int64_t data_size)
     {
+#ifdef MSG_NOSIGNAL
+        // A reader that went away must return EPIPE, not kill the writer with SIGPIPE.
+        return ::send(fd_, data, static_cast<std::size_t>(data_size), MSG_NOSIGNAL);
+#else
         return ::write(fd_, data, static_cast<std::size_t>(data_size));
+#endif
     }
 
 
