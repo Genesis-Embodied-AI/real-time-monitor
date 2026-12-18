@@ -149,6 +149,12 @@ namespace rtm
             {
                 ImGui::MenuItem("Software anti-aliasing", nullptr,
                     &ImGui::GetStyle().AntiAliasedLines);
+                if (ImGui::MenuItem("Envelope display", nullptr, &envelope_))
+                {
+                    diff_.set_envelope(envelope_);
+                    up_.set_envelope(envelope_);
+                }
+                ImGui::SetItemTooltip("When a pixel holds many samples, draw their min-max band and mean instead of the exact line");
                 ImGui::EndMenu();
             }
             ImGui::EndMenuBar();

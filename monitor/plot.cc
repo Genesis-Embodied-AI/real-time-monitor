@@ -70,6 +70,7 @@ namespace rtm
     {
         series_.push_back(std::move(s));
         serie_bounds_.push_back({seconds_f(begin), seconds_f(end), min_y, max_y, visible});
+        stats_dirty_ = true;
     }
 
     bool Plot::compute_visible_limits(double& x_min, double& x_max,
@@ -137,6 +138,7 @@ namespace rtm
             series_[i]       = std::move(zipped[i].first);
             serie_bounds_[i] = zipped[i].second;
         }
+        stats_dirty_ = true;
     }
 
     void Plot::draw_stats_panel()
@@ -162,7 +164,7 @@ namespace rtm
             ImGui::Separator();
 
             // Display stats for each series
-            for (std::size_t i = 0; i < series_.size() and i < stats_.size(); ++i)
+            for (std::size_t i = 0; i < series_.size(); ++i)
             {
                 // Skip hidden curves — showing stats for series the user
                 // cannot see on the plot is just noise in the sidebar.
@@ -171,8 +173,13 @@ namespace rtm
                     continue;
                 }
 
-                Statistics const& stats = stats_[i];
                 Serie const& serie = *series_[i];
+                auto stats_it = stats_.find(&serie);
+                if (stats_it == stats_.end())
+                {
+                    continue;
+                }
+                Statistics const& stats = stats_it->second;
 
                 // Create unique ID by combining name with index
                 std::string unique_id = serie.name() + "##" + std::to_string(i);
@@ -293,60 +300,104 @@ namespace rtm
                 ImPlot::SetupAxisFormat(ImAxis_Y1, time_formatter, &y_to_seconds);
 
                 compute_stats_on_view_update();
-                for (std::size_t i = 0; i < series_.size(); ++i)
+
+                ImPlotCond hide_cond = ImPlotCond_Once;
+                if (visibility_request_ != VisibilityRequest::NONE)
                 {
-                    ImPlot::HideNextItem(!serie_bounds_[i].visible, ImPlotCond_Once);
-                    is_downsampled_ |= series_[i]->plot();
-                    ImPlotItem* item = ImPlot::GetItem(series_[i]->plot_id().c_str());
-                    serie_bounds_[i].visible = (item == nullptr or item->Show);
+                    bool show = (visibility_request_ == VisibilityRequest::SHOW_ALL);
+                    for (auto& bounds : serie_bounds_)
+                    {
+                        bounds.visible = show;
+                    }
+                    hide_cond = ImPlotCond_Always;
+                    visibility_request_ = VisibilityRequest::NONE;
+                    stats_dirty_ = true;
                 }
 
-                // Snap Tooltip
-                if (ImPlot::IsPlotHovered()) 
+                for (std::size_t i = 0; i < series_.size(); ++i)
                 {
-                    ImPlotPoint mouse = ImPlot::GetPlotMousePos();
-                    auto limits = ImPlot::GetPlotLimits();
+                    // Legend clicks are applied in EndPlot(): pick them up before drawing.
+                    ImPlotItem* item = ImPlot::GetItem(series_[i]->plot_id().c_str());
+                    if (item != nullptr and hide_cond == ImPlotCond_Once and item->Show != serie_bounds_[i].visible)
+                    {
+                        serie_bounds_[i].visible = item->Show;
+                        stats_dirty_ = true;
+                    }
 
-                    const rtm::Serie* closest_serie = nullptr;
-                    const Point* closest_point = nullptr;
-                    double best_dx = std::numeric_limits<double>::max();
+                    ImPlot::HideNextItem(!serie_bounds_[i].visible, hide_cond);
+                    bool downsampled = series_[i]->plot(serie_bounds_[i].visible, envelope_);
+                    item = ImPlot::GetItem(series_[i]->plot_id().c_str());
+                    serie_bounds_[i].visible = (item == nullptr or item->Show);
+                    if (serie_bounds_[i].visible)
+                    {
+                        is_downsampled_ |= downsampled;
+                    }
+                }
 
-                    for (std::size_t i = 0; i < series_.size(); ++i) 
+                if (ImPlot::IsPlotHovered())
+                {
+                    constexpr float SNAP_RADIUS_PX = 10.0f;
+                    ImVec2 mouse_px = ImGui::GetMousePos();
+
+                    rtm::Serie const* closest_serie = nullptr;
+                    Point closest_point{0, 0};
+                    float best_distance = std::numeric_limits<float>::max();
+
+                    for (std::size_t i = 0; i < series_.size(); ++i)
                     {
                         if (not serie_bounds_[i].visible)
-                            continue;
-
-                        Point const* pt = series_[i]->find_nearest(mouse.x, limits);
-                        if (pt)
                         {
-                            double dx = std::abs(pt->x - mouse.x);
-                            if (dx < best_dx)
-                            {
-                                best_dx = dx;
-                                closest_serie = series_[i].get();
-                                closest_point = pt;
-                            }
+                            continue;
+                        }
+
+                        Point candidate;
+                        if (not series_[i]->find_highest_near(mouse_px, SNAP_RADIUS_PX, candidate))
+                        {
+                            continue;
+                        }
+
+                        ImVec2 candidate_px = ImPlot::PlotToPixels(candidate.x, candidate.y);
+                        float dx = candidate_px.x - mouse_px.x;
+                        float dy = candidate_px.y - mouse_px.y;
+                        float distance = dx * dx + dy * dy;
+                        if (distance < best_distance)
+                        {
+                            best_distance = distance;
+                            closest_serie = series_[i].get();
+                            closest_point = candidate;
                         }
                     }
 
-                    if (closest_serie and closest_point) 
+                    if (closest_serie != nullptr)
                     {
-                        // Tooltip
+                        // Seconds keep sample resolution on long runs; the larger unit only helps reading.
+                        char x_buf[64];
+                        int written = snprintf(x_buf, sizeof(x_buf), "%.6f s", closest_point.x);
+                        if (std::abs(closest_point.x) >= 60.0 and written > 0 and written < static_cast<int>(sizeof(x_buf)))
+                        {
+                            char unit_buf[32];
+                            format_duration(unit_buf, sizeof(unit_buf), seconds_f{closest_point.x}, 3);
+                            snprintf(x_buf + written, sizeof(x_buf) - static_cast<std::size_t>(written), " (%s)", unit_buf);
+                        }
+                        char y_buf[32];
+                        format_duration(y_buf, sizeof(y_buf), milliseconds_f{closest_point.y}, 3);
+
                         ImGui::BeginTooltip();
                         ImGui::Text("Serie: %s", closest_serie->name().c_str());
                         ImGui::Separator();
-                        ImGui::Text("x: %.3f s", closest_point->x);
-                        ImGui::Text("y: %.3f %s", closest_point->y, legend_.c_str());
+                        ImGui::Text("x: %s", x_buf);
+                        ImGui::Text("y: %s", y_buf);
+
                         ImGui::EndTooltip();
 
-                        // Marker on nearest point
                         ImVec4 no_fill = ImVec4(0, 0, 0, 0);
                         ImPlot::SetNextMarkerStyle(ImPlotMarker_Cross, 12,
                             no_fill, 2.0f, closest_serie->color());
-                        ImPlot::PlotScatter("##closest", &closest_point->x, &closest_point->y, 1);
+                        ImPlot::PlotScatter("##closest", &closest_point.x, &closest_point.y, 1,
+                            ImPlotItemFlags_NoFit);
                     }
                 }
-                
+
                 ImPlot::EndPlot();
             }
 
@@ -387,7 +438,55 @@ namespace rtm
             ImGui::TextColored(ImVec4(0, 1, 0, 1), "Normal");
         }
 
+        draw_visibility_buttons();
+
         ImGui::EndChild();
+    }
+
+    void Plot::draw_visibility_buttons()
+    {
+        if (series_.empty())
+        {
+            return;
+        }
+
+        std::size_t visible_count = 0;
+        for (auto const& bounds : serie_bounds_)
+        {
+            if (bounds.visible)
+            {
+                ++visible_count;
+            }
+        }
+
+        char counter[64];
+        snprintf(counter, sizeof(counter), "%zu / %zu curves shown", visible_count, series_.size());
+
+        ImGuiStyle const& style = ImGui::GetStyle();
+        float buttons_width = ImGui::CalcTextSize("Show all").x + ImGui::CalcTextSize("Hide all").x
+                            + style.FramePadding.x * 4.0f + style.ItemSpacing.x;
+        float total_width = ImGui::CalcTextSize(counter).x + style.ItemSpacing.x + buttons_width;
+
+        ImGui::SameLine(std::max(0.0f, ImGui::GetContentRegionMax().x - total_width));
+        ImGui::TextDisabled("%s", counter);
+        ImGui::SameLine();
+
+        ImGui::BeginDisabled(visible_count == series_.size());
+        if (ImGui::SmallButton("Show all"))
+        {
+            visibility_request_ = VisibilityRequest::SHOW_ALL;
+            rtm::request_redraw();
+        }
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+
+        ImGui::BeginDisabled(visible_count == 0);
+        if (ImGui::SmallButton("Hide all"))
+        {
+            visibility_request_ = VisibilityRequest::HIDE_ALL;
+            rtm::request_redraw();
+        }
+        ImGui::EndDisabled();
     }
 
     void Plot::compute_stats_on_view_update()
@@ -401,21 +500,31 @@ namespace rtm
         auto limits = ImPlot::GetPlotLimits();
         if (not stats_future_.valid() and
             not ImGui::IsMouseDragging(0) and
-            (limits.X.Min != old_limits_.X.Min or
+            (stats_dirty_ or
+             limits.X.Min != old_limits_.X.Min or
              limits.X.Max != old_limits_.X.Max))
         {
             old_limits_ = limits;
+            stats_dirty_ = false;
             double x_min = limits.X.Min;
             double x_max = limits.X.Max;
 
-            stats_future_ = std::async(std::launch::async,
-                [this, x_min, x_max]()
+            std::vector<std::shared_ptr<Serie>> series;
+            for (std::size_t i = 0; i < series_.size(); ++i)
+            {
+                if (serie_bounds_[i].visible)
                 {
-                    std::vector<Statistics> result;
-                    result.reserve(series_.size());
-                    for (auto const& serie : series_)
+                    series.push_back(series_[i]);
+                }
+            }
+
+            stats_future_ = std::async(std::launch::async,
+                [series = std::move(series), x_min, x_max]()
+                {
+                    StatisticsMap result;
+                    for (auto const& serie : series)
                     {
-                        result.push_back(serie->compute_statistics(x_min, x_max));
+                        result[serie.get()] = serie->compute_statistics(x_min, x_max);
                     }
                     rtm::request_redraw();
                     return result;

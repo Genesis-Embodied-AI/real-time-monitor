@@ -1,6 +1,8 @@
 #include <algorithm>
+#include <atomic>
 #include <cstdlib>
 #include <cmath>
+#include <limits>
 #include <implot.h>
 
 #include "serie.h"
@@ -24,63 +26,27 @@ namespace rtm
     }
 
 
-    void Serie::split_serie(std::vector<Section>& sections, std::vector<Point> const& flat)
-    {
-        Section section;
-        seconds_f min = seconds_f{flat.front().x};
-        seconds_f max = min + SECTION_SIZE;
-        for (auto const& point : flat)
-        {
-            while (point.x >= max.count())
-            {
-                if (not section.points.empty())
-                {
-                    section.min = min;
-                    section.max = max;
-                    sections.emplace_back(std::move(section));
-                    section = Section{};
-                }
-
-                min += SECTION_SIZE;
-                max += SECTION_SIZE;
-            }
-            section.points.push_back(point);
-        }
-
-        if (not section.points.empty())
-        {
-            section.min = min;
-            section.max = seconds_f{section.points.back().x};
-            sections.emplace_back(std::move(section));
-        }
-    }
-
-
     Serie::Serie(std::string const& name, std::vector<Point>&& raw_serie, ImVec4 color)
+        : color_{color}
+        , name_{name}
     {
-        constexpr uint32_t DECIMATION = 8'000;
+        static std::atomic<uint64_t> next_uid{0};
+        uid_ = next_uid.fetch_add(1, std::memory_order_relaxed);
+        update_plot_id();
 
         nanoseconds t1 = since_epoch();
 
-        if (not raw_serie.empty())
+        auto cmp = [](Point const& a, Point const& b) { return a.x < b.x; };
+        if (not std::is_sorted(raw_serie.begin(), raw_serie.end(), cmp))
         {
-            split_serie(sections_, raw_serie);
+            std::stable_sort(raw_serie.begin(), raw_serie.end(), cmp);
         }
 
-        //serie_ = minmax_downsampler(diffs_full_, DECIMATION);
-        serie_ = lttb(raw_serie, DECIMATION);
-        //serie_ = minmax_lttb(diffs_full_, DECIMATION);
-
-        if (serie_.size() != raw_serie.size())
-        {
-            is_downsampled_ = true;
-        }
+        std::size_t size = raw_serie.size();
+        data_ = MinMaxPyramid{std::move(raw_serie)};
 
         nanoseconds t2 = since_epoch();
-        printf("loaded in %f ms (%ld)\n", duration_cast<milliseconds_f>(t2 - t1).count(), raw_serie.size());
-
-        name_   = name;
-        color_  = color;
+        printf("indexed in %f ms (%zu)\n", duration_cast<milliseconds_f>(t2 - t1).count(), size);
     }
 
     std::string const& Serie::name() const
@@ -92,282 +58,185 @@ namespace rtm
         return display_name_;
     }
 
-    std::string Serie::plot_id() const
+    void Serie::set_display_name(std::string const& n)
     {
-        std::string label = name();
-        label += "###";
-        label += name_;
-        return label;
+        display_name_ = n;
+        update_plot_id();
     }
 
-    void Serie::plot_visible(ImPlotRect const& limits, Point const* data, int count) const
+    void Serie::update_plot_id()
     {
-        auto begin = data;
-        auto end   = data + count;
-
-        Point lo{limits.X.Min, 0};
-        Point hi{limits.X.Max, 0};
-        auto cmp = [](Point const& a, Point const& b) { return a.x < b.x; };
-
-        auto vis_begin = std::lower_bound(begin, end, lo, cmp);
-        auto vis_end   = std::upper_bound(vis_begin, end, hi, cmp);
-
-        if (vis_begin != begin) --vis_begin;
-        if (vis_end   != end)   ++vis_end;
-
-        int vis_count = static_cast<int>(vis_end - vis_begin);
-        if (vis_count > 0)
-        {
-            ImPlot::PlotLine(plot_id().c_str(), &vis_begin->x, &vis_begin->y,
-                vis_count, 0, 0, sizeof(Point));
-        }
+        plot_id_ = name();
+        plot_id_ += "###";
+        plot_id_ += name_;
+        plot_id_ += '#';
+        plot_id_ += std::to_string(uid_);
     }
 
-    bool Serie::plot() const
+    std::string const& Serie::plot_id() const
     {
-        if (serie_.empty())
-        {
-            //TODO: Display something to say its empty?
-            return false;
-        }
+        return plot_id_;
+    }
+
+    bool Serie::plot(bool visible, bool envelope)
+    {
+        auto const& points = data_.points();
 
         ImPlot::SetNextLineStyle(color_);
 
-        auto limits = ImPlot::GetPlotLimits();
-
-        if (not is_downsampled_)
+        if (points.empty() or not visible)
         {
-            plot_visible(limits, serie_.data(), static_cast<int>(serie_.size()));
-            return is_downsampled_;
-        }
-
-        if (limits.X.Size() < SECTION_SIZE.count())
-        {
-            auto it = std::find_if(sections_.begin(), sections_.end(), [&](Section const& s)
-            {
-                return (s.min.count() > limits.X.Min) and (s.max.count() >= limits.X.Max);
-            });
-            if (it == sections_.end())
-            {
-                it = std::prev(sections_.end());
-            }
-            if (it != sections_.begin())
-            {
-                it--;
-            }
-
-            for (int i = 0; i < 3; ++i)
-            {
-                plot_visible(limits, it->points.data(), static_cast<int>(it->points.size()));
-
-                it++;
-                if (it == sections_.end())
-                {
-                    break;
-                }
-            }
-
+            // Still submit the item so the legend entry exists and the HideNextItem() is consumed.
+            ImPlot::PlotLine(plot_id_.c_str(), static_cast<double const*>(nullptr), static_cast<double const*>(nullptr), 0);
             return false;
         }
-        else
+
+        ImPlotRect limits = ImPlot::GetPlotLimits();
+        std::size_t columns = static_cast<std::size_t>(std::max(1.0f, ImPlot::GetPlotSize().x));
+
+        std::size_t first;
+        std::size_t last;
+        data_.visible_range(limits.X.Min, limits.X.Max, first, last);
+        std::size_t count = last - first;
+
+        if (count <= columns * 4)
         {
-            plot_visible(limits, serie_.data(), static_cast<int>(serie_.size()));
-            return is_downsampled_;
+            ImPlot::PlotLine(plot_id_.c_str(), &points[first].x, &points[first].y,
+                static_cast<int>(count), 0, 0, sizeof(Point));
+            return false;
         }
+
+        if (envelope)
+        {
+            if (envelope_x_min_ != limits.X.Min or envelope_x_max_ != limits.X.Max or envelope_columns_ != columns)
+            {
+                data_.envelope(limits.X.Min, limits.X.Max, columns, envelope_);
+                envelope_x_min_ = limits.X.Min;
+                envelope_x_max_ = limits.X.Max;
+                envelope_columns_ = columns;
+            }
+            constexpr float BAND_ALPHA = 0.3f;
+            constexpr int STRIDE = sizeof(MinMaxPyramid::Column);
+            MinMaxPyramid::Column const* columns_data = envelope_.data();
+            ImPlot::SetNextFillStyle(color_, BAND_ALPHA);
+            ImPlot::PlotShaded(plot_id_.c_str(), &columns_data->x, &columns_data->min, &columns_data->max,
+                static_cast<int>(envelope_.size()), 0, 0, STRIDE);
+            constexpr float EDGE_ALPHA = 0.5f;
+            ImVec4 edge = color_;
+            edge.w = EDGE_ALPHA;
+            ImPlot::SetNextLineStyle(edge, 1.0f);
+            ImPlot::PlotLine(plot_id_.c_str(), &columns_data->x, &columns_data->max,
+                static_cast<int>(envelope_.size()), 0, 0, STRIDE);
+            ImPlot::SetNextLineStyle(color_);
+            ImPlot::PlotLine(plot_id_.c_str(), &columns_data->x, &columns_data->mean,
+                static_cast<int>(envelope_.size()), 0, 0, STRIDE);
+            return true;
+        }
+
+        if (reduced_x_min_ != limits.X.Min or reduced_x_max_ != limits.X.Max or reduced_columns_ != columns)
+        {
+            data_.downsample(limits.X.Min, limits.X.Max, columns, reduced_);
+            reduced_x_min_ = limits.X.Min;
+            reduced_x_max_ = limits.X.Max;
+            reduced_columns_ = columns;
+        }
+
+        ImPlot::PlotLine(plot_id_.c_str(), &reduced_.data()->x, &reduced_.data()->y,
+            static_cast<int>(reduced_.size()), 0, 0, sizeof(Point));
+        return true;
     }
 
-
-    static Point const* nearest_in(Point const* data, int count, double x)
+    bool Serie::find_highest_near(ImVec2 mouse_px, float radius_px, Point& out) const
     {
-        if (count == 0)
+        auto const& points = data_.points();
+        if (points.empty())
         {
-            return nullptr;
+            return false;
         }
 
-        Point target{x, 0};
-        auto cmp = [](Point const& a, Point const& b) { return a.x < b.x; };
-        auto it = std::lower_bound(data, data + count, target, cmp);
-
-        int idx = static_cast<int>(it - data);
-        int start = std::max(0, idx - 1);
-        int end = std::min(count, idx + 2);
-
-        Point const* best = nullptr;
-        double best_dx = std::numeric_limits<double>::max();
-        for (int i = start; i < end; ++i)
+        double x_lo = ImPlot::PixelsToPlot(mouse_px.x - radius_px, mouse_px.y).x;
+        double x_hi = ImPlot::PixelsToPlot(mouse_px.x + radius_px, mouse_px.y).x;
+        if (x_hi < x_lo)
         {
-            double dx = std::abs(data[i].x - x);
-            if (dx < best_dx)
-            {
-                best_dx = dx;
-                best = &data[i];
-            }
-        }
-        return best;
-    }
-
-    Point const* Serie::find_nearest(double x, ImPlotRect const& limits) const
-    {
-        if (serie_.empty())
-        {
-            return nullptr;
+            std::swap(x_lo, x_hi);
         }
 
-        if (not is_downsampled_ or limits.X.Size() >= SECTION_SIZE.count())
+        auto cmp_low  = [](Point const& p, double x) { return p.x < x; };
+        auto cmp_high = [](double x, Point const& p) { return x < p.x; };
+        auto begin = std::lower_bound(points.begin(), points.end(), x_lo, cmp_low);
+        auto end   = std::upper_bound(begin, points.end(), x_hi, cmp_high);
+
+        if (begin != end)
         {
-            return nearest_in(serie_.data(), static_cast<int>(serie_.size()), x);
+            std::size_t min_index;
+            std::size_t max_index;
+            data_.extrema(static_cast<std::size_t>(begin - points.begin()),
+                          static_cast<std::size_t>(end - points.begin()),
+                          min_index, max_index);
+            out = points[max_index];
+            return true;
         }
 
-        // Zoomed in: search the same sections that plot() displays
-        auto it = std::find_if(sections_.begin(), sections_.end(), [&](Section const& s)
+        double x = ImPlot::PixelsToPlot(mouse_px).x;
+        auto it = std::lower_bound(points.begin(), points.end(), x, cmp_low);
+        if (it == points.end())
         {
-            return (s.min.count() > limits.X.Min) and (s.max.count() >= limits.X.Max);
-        });
-        if (it == sections_.end())
-        {
-            it = std::prev(sections_.end());
+            out = points.back();
+            return true;
         }
-        if (it != sections_.begin())
+        if (it != points.begin() and (x - std::prev(it)->x) < (it->x - x))
         {
-            it--;
+            --it;
         }
-
-        Point const* best = nullptr;
-        double best_dx = std::numeric_limits<double>::max();
-        for (int i = 0; i < 3; ++i)
-        {
-            Point const* candidate = nearest_in(it->points.data(),
-                static_cast<int>(it->points.size()), x);
-            if (candidate)
-            {
-                double dx = std::abs(candidate->x - x);
-                if (dx < best_dx)
-                {
-                    best_dx = dx;
-                    best = candidate;
-                }
-            }
-
-            it++;
-            if (it == sections_.end())
-            {
-                break;
-            }
-        }
-        return best;
+        out = *it;
+        return true;
     }
 
     Statistics Serie::compute_statistics(double begin, double end) const
     {
-        if (sections_.empty())
+        auto const& points = data_.points();
+        if (points.empty() or not (begin <= end))
         {
             return Statistics{};
         }
 
-        // Binary search for first section containing 'begin'
-        auto it_first = std::lower_bound(sections_.begin(), sections_.end(), begin,
-            [](Section const& s, double val) { return s.max.count() <= val; });
-
-        // Binary search for last section containing 'end'
-        auto it_last = std::lower_bound(sections_.begin(), sections_.end(), end,
-            [](Section const& s, double val) { return s.max.count() < val; });
-
-        if (it_first == sections_.end())
+        auto cmp_low  = [](Point const& p, double x) { return p.x < x; };
+        auto cmp_high = [](double x, Point const& p) { return x < p.x; };
+        auto first = std::lower_bound(points.begin(), points.end(), begin, cmp_low);
+        auto last  = std::upper_bound(first, points.end(), end, cmp_high);
+        if (first == last)
         {
-            if (begin < sections_.front().min.count())
-            {
-                it_first = sections_.begin();
-            }
-            else
-            {
-                return Statistics{};
-            }
+            return Statistics{};
         }
 
-        if (it_last == sections_.end())
+        std::size_t min_index;
+        std::size_t max_index;
+        data_.extrema(static_cast<std::size_t>(first - points.begin()),
+                      static_cast<std::size_t>(last - points.begin()),
+                      min_index, max_index);
+
+        // Welford: E[x^2] - E[x]^2 goes negative (NaN stddev) on near-constant data.
+        double count = 0;
+        double mean = 0;
+        double m2 = 0;
+        double square_sum = 0;
+
+        for (auto it = first; it != last; ++it)
         {
-            if (end > sections_.back().max.count())
-            {
-                it_last = sections_.end() - 1;
-            }
-            else
-            {
-                return Statistics{};
-            }
-        }
-
-        auto const& first_section = it_first->points;
-        auto const& last_section  = it_last->points;
-
-        Point begin_pt{begin, 0};
-        Point end_pt{end, 0};
-        auto pt_cmp = [](Point const& a, Point const& b) { return a.x < b.x; };
-
-        auto first_point = std::lower_bound(first_section.begin(), first_section.end(), begin_pt, pt_cmp);
-        if (first_point == first_section.end())
-        {
-            first_point = first_section.begin();
-        }
-
-        auto last_point = std::lower_bound(last_section.begin(), last_section.end(), end_pt, pt_cmp);
-        if (last_point == last_section.end())
-        {
-            last_point = last_section.end() - 1;
+            count += 1;
+            double delta = it->y - mean;
+            mean += delta / count;
+            m2 += delta * (it->y - mean);
+            square_sum += it->y * it->y;
         }
 
         Statistics stats;
-
-        int range_size = 0;
-        double accumulated = 0;
-        double square_accumulated = 0;
-        stats.min = std::numeric_limits<double>::max();
-        stats.max = std::numeric_limits<double>::lowest();
-
-        auto compute_section = [&](std::vector<Point>::const_iterator section_begin, std::vector<Point>::const_iterator section_end)
-        {
-            for (auto it = section_begin; it != section_end; ++it)
-            {
-                stats.min = std::min(stats.min, it->y);
-                stats.max = std::max(stats.max, it->y);
-                accumulated += it->y;
-                square_accumulated += (it->y * it->y);
-                ++range_size;
-            }
-        };
-
-        auto finalize = [&]()
-        {
-            if (range_size == 0)
-            {
-                return Statistics{};
-            }
-            stats.valid = true;
-            double range_d = static_cast<double>(range_size);
-            stats.average = accumulated / range_d;
-            stats.rms = std::sqrt(square_accumulated / range_d);
-            stats.standard_deviation = std::sqrt((square_accumulated / range_d) - stats.average * stats.average);
-            return stats;
-        };
-
-        if (it_first == it_last)
-        {
-            // only one section
-            compute_section(first_point, last_point);
-            return finalize();
-        }
-
-        // first section (partial)
-        compute_section(first_point, first_section.end());
-
-        // middle section(s) (full)
-        for (auto it_section = it_first + 1; it_section != it_last; ++it_section)
-        {
-            compute_section(it_section->points.begin(), it_section->points.end());
-        }
-
-        // last section (partial)
-        compute_section(last_section.begin(), last_point);
-
-        return finalize();
+        stats.valid = true;
+        stats.min = points[min_index].y;
+        stats.max = points[max_index].y;
+        stats.average = mean;
+        stats.rms = std::sqrt(square_sum / count);
+        stats.standard_deviation = std::sqrt(m2 / count);
+        return stats;
     }
 }

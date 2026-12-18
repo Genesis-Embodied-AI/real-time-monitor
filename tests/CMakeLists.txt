@@ -4,6 +4,7 @@ add_executable(rtm_test
     test_main.cc
     integration_test.cc
     blackbox_test.cc
+    data_test.cc
 )
 target_link_libraries(rtm_test PRIVATE rtm Threads::Threads)
 

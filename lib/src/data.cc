@@ -1,165 +1,273 @@
+#include <algorithm>
 #include <cmath>
+#include <limits>
+#include <system_error>
 
 #include "data.h"
 
 namespace rtm
 {
-    std::vector<Point> minmax_downsampler(std::vector<Point> const& series, uint32_t threshold)
+    MinMaxPyramid::MinMaxPyramid(std::vector<Point>&& points)
+        : points_{std::move(points)}
     {
-        if (series.empty() or threshold < 4)
+        std::size_t const n = points_.size();
+        if (n == 0)
         {
-            throw std::system_error(EINVAL, std::generic_category());
+            return;
         }
 
-        uint32_t const n = static_cast<uint32_t>(series.size());
-        if (threshold >= n)
+        std::vector<Extrema> level;
+        level.reserve(n / FANOUT + 1);
+        for (std::size_t begin = 0; begin < n; begin += FANOUT)
         {
-            return series;
-        }
-
-        uint32_t const bucket_size = n / (threshold / 2);
-
-        std::vector<Point> out;
-        out.reserve(threshold);
-
-        for (uint32_t i = 0; i < n; i += bucket_size)
-        {
-            uint32_t end = std::min(i + bucket_size, n);
-
-            double minY = std::numeric_limits<double>::infinity();
-            double maxY = -std::numeric_limits<double>::infinity();
-            Point minP, maxP;
-
-            for (uint32_t j = i; j < end; ++j)
+            std::size_t end = std::min(begin + FANOUT, n);
+            Extrema block = point_extrema(begin);
+            for (std::size_t i = begin + 1; i < end; ++i)
             {
-                auto const& p = series[j];
-
-                if (p.y < minY)
-                {
-                    minY = p.y;
-                    minP = p;
-                }
-                if (p.y > maxY)
-                {
-                    maxY = p.y;
-                    maxP = p;
-                }
+                merge(block, point_extrema(i));
             }
-
-            out.push_back(minP);
-            out.push_back(maxP);
+            level.push_back(block);
         }
+        levels_.push_back(std::move(level));
 
-        return out;
+        while (levels_.back().size() > FANOUT)
+        {
+            std::vector<Extrema> const& below = levels_.back();
+            std::vector<Extrema> next;
+            next.reserve(below.size() / FANOUT + 1);
+            for (std::size_t begin = 0; begin < below.size(); begin += FANOUT)
+            {
+                std::size_t end = std::min(begin + FANOUT, below.size());
+                Extrema block = below[begin];
+                for (std::size_t i = begin + 1; i < end; ++i)
+                {
+                    merge(block, below[i]);
+                }
+                next.push_back(block);
+            }
+            levels_.push_back(std::move(next));
+        }
     }
 
-
-    // Helper function to calculate triangle area using three points
-    inline double calculate_triangle_area(Point const& a,
-                                          Point const& b,
-                                          Point const& c)
+    MinMaxPyramid::Extrema MinMaxPyramid::point_extrema(std::size_t index) const
     {
-        return std::abs((a.x - c.x) * (b.y - a.y) - (a.x - b.x) * (c.y - a.y)) * 0.5;
+        double y = points_[index].y;
+        return Extrema{y, y, index, index, y};
     }
 
-    std::vector<Point> lttb(std::vector<Point> const& serie, uint32_t threshold)
+    void MinMaxPyramid::merge(Extrema& result, Extrema const& other)
     {
-        // Validate input
-        if (threshold < 3)
+        if (other.min_y < result.min_y)
         {
-            throw std::system_error(EINVAL, std::generic_category());
+            result.min_y = other.min_y;
+            result.min = other.min;
+        }
+        if (other.max_y > result.max_y)
+        {
+            result.max_y = other.max_y;
+            result.max = other.max;
+        }
+        result.sum += other.sum;
+    }
+
+    void MinMaxPyramid::visible_range(double x_min, double x_max, std::size_t& first, std::size_t& last) const
+    {
+        auto cmp_low  = [](Point const& p, double x) { return p.x < x; };
+        auto cmp_high = [](double x, Point const& p) { return x < p.x; };
+
+        auto begin = std::lower_bound(points_.begin(), points_.end(), x_min, cmp_low);
+        auto end   = std::upper_bound(begin, points_.end(), x_max, cmp_high);
+
+        if (begin != points_.begin())
+        {
+            --begin;
+        }
+        if (end != points_.end())
+        {
+            ++end;
         }
 
-        // If threshold is greater than or equal to data size, return original data
-        uint32_t const n = static_cast<uint32_t>(serie.size());
-        if (n <= threshold)
+        first = static_cast<std::size_t>(begin - points_.begin());
+        last  = static_cast<std::size_t>(end   - points_.begin());
+    }
+
+    void MinMaxPyramid::extrema(std::size_t begin, std::size_t end, std::size_t& min_index, std::size_t& max_index) const
+    {
+        Extrema result = range(begin, end);
+        min_index = result.min;
+        max_index = result.max;
+    }
+
+    MinMaxPyramid::Extrema MinMaxPyramid::range(std::size_t begin, std::size_t end) const
+    {
+        Extrema result = point_extrema(begin);
+
+        std::size_t lo = begin + 1;
+        std::size_t hi = end;
+        while (lo < hi and lo % FANOUT != 0)
         {
-            return serie;
+            merge(result, point_extrema(lo++));
         }
-
-        std::vector<Point> sampled;
-        sampled.reserve(threshold);
-
-        // Always add the first point
-        sampled.push_back(serie.front());
-
-        // Bucket size (excluding first and last points)
-        double const bucket_size = static_cast<double>(n - 2) / static_cast<double>(threshold - 2);
-
-        uint32_t a = 0; // Initially point A is the first point
-
-        for (uint32_t i = 0; i < threshold - 2; ++i)
+        while (hi > lo and hi % FANOUT != 0)
         {
-            // Calculate bucket range for current bucket
-            uint32_t const bucket_start = static_cast<uint32_t>(std::floor(float(i + 0) * bucket_size)) + 1;
-            uint32_t const bucket_end   = static_cast<uint32_t>(std::floor(float(i + 1) * bucket_size)) + 1;
+            merge(result, point_extrema(--hi));
+        }
+        lo /= FANOUT;
+        hi /= FANOUT;
 
-            // Calculate average point for next bucket (used as point C)
-            double avg_x = 0.0, avg_y = 0.0;
-            uint32_t avg_range_start, avg_range_end;
-
-            if (i < threshold - 3)
+        // Blocks [lo, hi) at a level are always complete: hi * FANOUT^(k+1) <= end <= size.
+        for (std::size_t k = 0; lo < hi; ++k)
+        {
+            std::vector<Extrema> const& blocks = levels_[k];
+            auto merge_block = [&](std::size_t b)
             {
-                // Not the last bucket
-                avg_range_start = static_cast<uint32_t>(std::floor(float(i + 1) * bucket_size)) + 1;
-                avg_range_end   = static_cast<uint32_t>(std::floor(float(i + 2) * bucket_size)) + 1;
-            }
-            else
+                merge(result, blocks[b]);
+            };
+
+            if (k + 1 == levels_.size())
             {
-                // Last bucket - use the last point
-                avg_range_start = n - 1;
-                avg_range_end   = n;
-            }
-
-            // Calculate average
-            avg_range_end = std::min(avg_range_end, n);
-            double const avg_range_length = static_cast<double>(avg_range_end - avg_range_start);
-
-            for (uint32_t j = avg_range_start; j < avg_range_end; ++j)
-            {
-                avg_x += serie[j].x;
-                avg_y += serie[j].y;
-            }
-            avg_x /= avg_range_length;
-            avg_y /= avg_range_length;
-
-            Point const avg_point{avg_x, avg_y};
-
-            // Find point in current bucket with largest triangle area
-            uint32_t max_area_point = bucket_start;
-            double max_area = -1.0;
-
-            uint32_t const actual_bucket_end = std::min(bucket_end, n);
-
-            for (uint32_t j = bucket_start; j < actual_bucket_end; ++j)
-            {
-                double const area = calculate_triangle_area(serie[a], serie[j], avg_point);
-
-                if (area > max_area)
+                for (std::size_t b = lo; b < hi; ++b)
                 {
-                    max_area = area;
-                    max_area_point = j;
+                    merge_block(b);
+                }
+                break;
+            }
+
+            while (lo < hi and lo % FANOUT != 0)
+            {
+                merge_block(lo++);
+            }
+            while (hi > lo and hi % FANOUT != 0)
+            {
+                merge_block(--hi);
+            }
+            lo /= FANOUT;
+            hi /= FANOUT;
+        }
+
+        return result;
+    }
+
+    template<typename Visit>
+    void MinMaxPyramid::for_each_column(double x_min, double x_max, std::size_t columns,
+                                        std::size_t& before, std::size_t& after, Visit&& visit) const
+    {
+        before = points_.size();
+        after = points_.size();
+        if (points_.empty() or columns == 0)
+        {
+            return;
+        }
+
+        std::size_t begin;
+        std::size_t end;
+        visible_range(x_min, x_max, begin, end);
+
+        if (points_[begin].x < x_min)
+        {
+            before = begin;
+            ++begin;
+        }
+        if (end > begin and points_[end - 1].x > x_max)
+        {
+            --end;
+            after = end;
+        }
+
+        auto cmp_low = [](Point const& p, double x) { return p.x < x; };
+        double const width = (x_max - x_min) / static_cast<double>(columns);
+
+        std::size_t column_begin = begin;
+        for (std::size_t c = 0; c < columns and column_begin < end; ++c)
+        {
+            std::size_t column_end = end;
+            if (c + 1 < columns)
+            {
+                double boundary = x_min + width * static_cast<double>(c + 1);
+
+                std::size_t low = column_begin;
+                std::size_t high = column_begin;
+                std::size_t step = 1;
+                while (high < end and points_[high].x < boundary)
+                {
+                    low = high + 1;
+                    high += step;
+                    step *= 2;
+                }
+                high = std::min(high, end);
+                auto it = std::lower_bound(points_.begin() + static_cast<std::ptrdiff_t>(low),
+                                           points_.begin() + static_cast<std::ptrdiff_t>(high),
+                                           boundary, cmp_low);
+                column_end = static_cast<std::size_t>(it - points_.begin());
+            }
+            if (column_end == column_begin)
+            {
+                continue;
+            }
+            visit(column_begin, column_end);
+            column_begin = column_end;
+        }
+    }
+
+    void MinMaxPyramid::downsample(double x_min, double x_max, std::size_t columns, std::vector<Point>& out) const
+    {
+        out.clear();
+        std::size_t before;
+        std::size_t after;
+        std::vector<Point> body;
+        for_each_column(x_min, x_max, columns, before, after, [&](std::size_t begin, std::size_t end)
+        {
+            Extrema e = range(begin, end);
+            std::size_t indices[4] = {begin, e.min, e.max, end - 1};
+            std::sort(std::begin(indices), std::end(indices));
+            std::size_t previous = std::numeric_limits<std::size_t>::max();
+            for (std::size_t index : indices)
+            {
+                if (index != previous)
+                {
+                    body.push_back(points_[index]);
+                    previous = index;
                 }
             }
+        });
 
-            // Add the point with the largest area
-            sampled.push_back(serie[max_area_point]);
-            a = max_area_point; // This point becomes the new point A
+        if (before < points_.size())
+        {
+            out.push_back(points_[before]);
         }
-
-        // Always add the last point
-        sampled.push_back(serie.back());
-
-        return sampled;
+        out.insert(out.end(), body.begin(), body.end());
+        if (after < points_.size())
+        {
+            out.push_back(points_[after]);
+        }
     }
 
-
-    std::vector<Point> minmax_lttb(std::vector<Point> const& series, uint32_t threshold)
+    void MinMaxPyramid::envelope(double x_min, double x_max, std::size_t columns, std::vector<Column>& out) const
     {
-        // 1. min–max preselection
-        auto preselect = minmax_downsampler(series, threshold * 4);
+        out.clear();
+        std::size_t before;
+        std::size_t after;
+        std::vector<Column> body;
+        for_each_column(x_min, x_max, columns, before, after, [&](std::size_t begin, std::size_t end)
+        {
+            Extrema e = range(begin, end);
+            double x = (points_[begin].x + points_[end - 1].x) * 0.5;
+            body.push_back({x, e.min_y, e.max_y, e.sum / static_cast<double>(end - begin), points_[e.max].x});
+        });
 
-        // 2. LTTB
-        return lttb(preselect, threshold);
+        auto single = [this](std::size_t index)
+        {
+            Point const& p = points_[index];
+            return Column{p.x, p.y, p.y, p.y, p.x};
+        };
+        if (before < points_.size())
+        {
+            out.push_back(single(before));
+        }
+        out.insert(out.end(), body.begin(), body.end());
+        if (after < points_.size())
+        {
+            out.push_back(single(after));
+        }
     }
 }
