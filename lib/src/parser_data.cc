@@ -3,6 +3,12 @@
 
 namespace rtm
 {
+    namespace
+    {
+        constexpr double NS_TO_S  = 1e-9;
+        constexpr double NS_TO_MS = 1e-6;
+    }
+
     bool Parser::load_samples()
     {
         // jump to data section
@@ -161,13 +167,20 @@ namespace rtm
         std::vector<Point> serie;
         serie.reserve(samples_.size() / 2);
 
+        nanoseconds y_min = nanoseconds::max();
+        nanoseconds y_max = nanoseconds::min();
         for (std::size_t i = 2; i < samples_.size(); i += 2)
         {
-            seconds_f x = samples_[i];
-            milliseconds_f y = samples_[i] - samples_[i - 2];
-            diff_min_ = std::min(diff_min_, y);
-            diff_max_ = std::max(diff_max_, y);
-            serie.push_back({x.count(), y.count()});
+            nanoseconds y = samples_[i] - samples_[i - 2];
+            y_min = std::min(y_min, y);
+            y_max = std::max(y_max, y);
+            serie.push_back({static_cast<double>(samples_[i].count()) * NS_TO_S,
+                             static_cast<double>(y.count()) * NS_TO_MS});
+        }
+        if (not serie.empty())
+        {
+            diff_min_ = y_min;
+            diff_max_ = y_max;
         }
 
         return serie;
@@ -178,13 +191,20 @@ namespace rtm
         std::vector<Point> serie;
         serie.reserve(samples_.size() / 2);
 
+        nanoseconds y_min = nanoseconds::max();
+        nanoseconds y_max = nanoseconds::min();
         for (std::size_t i = 1; i < samples_.size(); i += 2)
         {
-            seconds_f x = samples_[i - 1];
-            milliseconds_f y = samples_[i] - samples_[i - 1];
-            up_min_ = std::min(up_min_, y);
-            up_max_ = std::max(up_max_, y);
-            serie.push_back({x.count(), y.count()});
+            nanoseconds y = samples_[i] - samples_[i - 1];
+            y_min = std::min(y_min, y);
+            y_max = std::max(y_max, y);
+            serie.push_back({static_cast<double>(samples_[i - 1].count()) * NS_TO_S,
+                             static_cast<double>(y.count()) * NS_TO_MS});
+        }
+        if (not serie.empty())
+        {
+            up_min_ = y_min;
+            up_max_ = y_max;
         }
 
         return serie;

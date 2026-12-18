@@ -3,6 +3,7 @@
 
 #include <string>
 #include <vector>
+#include "rtm/parser.h"
 #include "editor.h"
 #include "plot.h"
 
@@ -16,7 +17,28 @@ namespace rtm
         void draw();
 
     private:
-        int load_file(std::string const& path);
+        struct LoadedFile
+        {
+            std::string path;
+            int missing_major{0};
+            bool empty{false};
+            TickHeader header;
+            TickMetadata metadata;
+            std::shared_ptr<Serie> diff;
+            std::shared_ptr<Serie> up;
+            milliseconds_f diff_min;
+            milliseconds_f diff_max;
+            milliseconds_f up_min;
+            milliseconds_f up_max;
+            nanoseconds begin;
+            nanoseconds end;
+        };
+
+        // Thread-safe: touches no MainWindow state.
+        static LoadedFile parse_file(std::string const& path, ImVec4 color);
+
+        // Returns the number of protocol major versions the file is behind (0 when added).
+        int add_file(LoadedFile&& file);
         void draw_migration_modal();
 
         Plot diff_{"Times Diff", "jitter (ms)"};

@@ -1,4 +1,7 @@
 #include <algorithm>
+#include <atomic>
+#include <mutex>
+#include <thread>
 
 #include "rtm/parser.h"
 #include "rtm/metadata.h"
@@ -9,41 +12,74 @@
 
 namespace rtm
 {
-    int MainWindow::load_file(std::string const& path)
+    MainWindow::LoadedFile MainWindow::parse_file(std::string const& path, ImVec4 color)
     {
+        static std::mutex print_mutex;
+
+        LoadedFile file;
+        file.path = path;
+
         auto io = std::make_unique<rtm::File>(path.c_str());
         io->open(access::Mode::READ_ONLY);
         Parser p{std::move(io)};
         p.load_header();
+        file.header = p.header();
 
         if (p.header().major < PROTOCOL_MAJOR)
         {
-            return PROTOCOL_MAJOR - p.header().major;
+            file.missing_major = PROTOCOL_MAJOR - p.header().major;
+            return file;
         }
 
-        p.print_header();
-        if (not p.load_samples())
         {
-            printf("Empty file, skipping.\n");
-            return 0;
+            std::lock_guard<std::mutex> lock{print_mutex};
+            p.print_header();
+        }
+
+        // Fewer than 3 samples gives an empty diff serie with sentinel bounds.
+        if (not p.load_samples() or p.samples().size() < 3)
+        {
+            printf("Empty file, skipping: %s\n", path.c_str());
+            file.empty = true;
+            return file;
         }
         p.load_metadata();
-        auto color = generate_random_color();
-        auto const& header = p.header();
-        auto const& meta = p.metadata();
-        bool visible = meta.default_visibility;
+        file.metadata = p.metadata();
+        // load_samples() and load_metadata() complete the header (sentinel, data version) that saving needs.
+        file.header = p.header();
 
-        auto diff = std::make_shared<Serie>(header.original_name, p.generate_times_diff(), color);
-        diff->set_display_name(meta.display_name);
-        diff->set_display_weight(meta.display_weight);
-        diff_.add_serie(diff, p.diff_min(), p.diff_max(), p.begin(), p.end(), visible);
+        file.diff = std::make_shared<Serie>(file.header.original_name, p.generate_times_diff(), color);
+        file.diff->set_display_name(file.metadata.display_name);
+        file.diff->set_display_weight(file.metadata.display_weight);
 
-        auto up = std::make_shared<Serie>(header.original_name, p.generate_times_up(), color);
-        up->set_display_name(meta.display_name);
-        up->set_display_weight(meta.display_weight);
-        up_.add_serie(up, p.up_min(), p.up_max(), p.begin(), p.end(), visible);
+        file.up = std::make_shared<Serie>(file.header.original_name, p.generate_times_up(), color);
+        file.up->set_display_name(file.metadata.display_name);
+        file.up->set_display_weight(file.metadata.display_weight);
 
-        editor_.add_curve(path, header, std::move(diff), std::move(up), visible);
+        file.diff_min = p.diff_min();
+        file.diff_max = p.diff_max();
+        file.up_min   = p.up_min();
+        file.up_max   = p.up_max();
+        file.begin    = p.begin();
+        file.end      = p.end();
+        return file;
+    }
+
+    int MainWindow::add_file(LoadedFile&& file)
+    {
+        if (file.missing_major > 0)
+        {
+            return file.missing_major;
+        }
+        if (file.empty)
+        {
+            return 0;
+        }
+
+        bool visible = file.metadata.default_visibility;
+        diff_.add_serie(file.diff, file.diff_min, file.diff_max, file.begin, file.end, visible);
+        up_.add_serie(file.up, file.up_min, file.up_max, file.begin, file.end, visible);
+        editor_.add_curve(file.path, file.header, std::move(file.diff), std::move(file.up), visible);
         return 0;
     }
 
@@ -68,11 +104,49 @@ namespace rtm
         std::sort(detected_files.begin(), detected_files.end());
         detected_files.erase(std::unique(detected_files.begin(), detected_files.end()), detected_files.end());
 
-        for (auto const& entry : detected_files)
+        std::vector<ImVec4> colors;
+        colors.reserve(detected_files.size());
+        for (std::size_t i = 0; i < detected_files.size(); ++i)
         {
-            if (load_file(entry) > 0)
+            colors.push_back(generate_random_color());
+        }
+
+        constexpr unsigned MAX_LOADERS = 8;
+        unsigned loaders = std::max(1u, std::min(MAX_LOADERS, std::thread::hardware_concurrency()));
+        loaders = std::min<unsigned>(loaders, static_cast<unsigned>(detected_files.size()));
+
+        std::vector<LoadedFile> loaded(detected_files.size());
+        std::atomic<std::size_t> next_file{0};
+        std::vector<std::thread> workers;
+        for (unsigned w = 0; w < loaders; ++w)
+        {
+            workers.emplace_back([&]()
             {
-                pending_migration_.push_back(entry);
+                for (std::size_t i = next_file++; i < detected_files.size(); i = next_file++)
+                {
+                    try
+                    {
+                        loaded[i] = parse_file(detected_files[i], colors[i]);
+                    }
+                    catch (std::exception const& e)
+                    {
+                        printf("Cannot load %s: %s\n", detected_files[i].c_str(), e.what());
+                        loaded[i].path = detected_files[i];
+                        loaded[i].empty = true;
+                    }
+                }
+            });
+        }
+        for (auto& worker : workers)
+        {
+            worker.join();
+        }
+
+        for (auto& file : loaded)
+        {
+            if (add_file(std::move(file)) > 0)
+            {
+                pending_migration_.push_back(file.path);
             }
         }
 
@@ -120,10 +194,12 @@ namespace rtm
                 {
                     if (migrate_v1_to_v2(path))
                     {
-                        load_file(path);
+                        add_file(parse_file(path, generate_random_color()));
                     }
                 }
                 pending_migration_.clear();
+                diff_.sort_series();
+                up_.sort_series();
                 ImGui::CloseCurrentPopup();
             }
 
