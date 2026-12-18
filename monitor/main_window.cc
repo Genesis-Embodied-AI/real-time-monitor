@@ -51,10 +51,12 @@ namespace rtm
         file.diff = std::make_shared<Serie>(file.header.original_name, p.generate_times_diff(), color);
         file.diff->set_display_name(file.metadata.display_name);
         file.diff->set_display_weight(file.metadata.display_weight);
+        file.diff->set_periods(p.generate_periods());
 
         file.up = std::make_shared<Serie>(file.header.original_name, p.generate_times_up(), color);
         file.up->set_display_name(file.metadata.display_name);
         file.up->set_display_weight(file.metadata.display_weight);
+        file.up->set_periods(p.generate_periods());
 
         file.diff_min = p.diff_min();
         file.diff_max = p.diff_max();

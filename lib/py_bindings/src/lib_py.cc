@@ -121,6 +121,9 @@ namespace rtm
                 })
             .def("generate_times_up", [](Parser &p) {
                 return split_point_vector(p.generate_times_up());
+                })
+            .def("generate_periods", [](Parser &p) {
+                return split_point_vector(p.generate_periods());
                 });
 
         nb::class_<LocalListener>(m, "LocalListener")

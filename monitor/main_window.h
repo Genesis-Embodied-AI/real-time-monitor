@@ -41,8 +41,8 @@ namespace rtm
         int add_file(LoadedFile&& file);
         void draw_migration_modal();
 
-        Plot diff_{"Times Diff", "jitter (ms)"};
-        Plot up_  {"Times Up",   "up time (ms)"};
+        Plot diff_{"Times Diff", "jitter (ms)",  1.5f};
+        Plot up_  {"Times Up",   "up time (ms)", 1.0f};
         Editor editor_{diff_, up_};
         bool envelope_{true};
         std::vector<std::string> pending_migration_;

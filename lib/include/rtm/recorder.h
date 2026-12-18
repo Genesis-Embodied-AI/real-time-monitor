@@ -29,6 +29,8 @@ namespace rtm
         {
             nanoseconds first_sample_time{0};
             nanoseconds entry_reference{0};
+            nanoseconds entry_period{0};      // in effect when the chunk starts: later changes are in data
+            int32_t     entry_priority{0};
             uint32_t sample_count{0};
             std::vector<uint8_t> data;
         };

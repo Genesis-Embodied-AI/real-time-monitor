@@ -58,9 +58,10 @@ namespace rtm
         return format_duration(buff, size, seconds_f{value * to_seconds}, 2);
     }
 
-    Plot::Plot(std::string const& name, std::string const& legend)
+    Plot::Plot(std::string const& name, std::string const& legend, float deadline_factor)
         : name_{name}
         , legend_{legend}
+        , deadline_factor_{deadline_factor}
     {
 
     }
@@ -200,6 +201,16 @@ namespace rtm
                         ImGui::Text("RMS:     %s", buf);
                         format_duration(buf, sizeof(buf), milliseconds_f{stats.standard_deviation});
                         ImGui::Text("Std Dev: %s", buf);
+                        if (stats.has_deadline)
+                        {
+                            double ratio = 100.0 * static_cast<double>(stats.late) / static_cast<double>(stats.count);
+                            ImVec4 late_color = ImGui::GetStyleColorVec4(ImGuiCol_Text);
+                            if (stats.late > 0)
+                            {
+                                late_color = ImVec4(1.0f, 0.38f, 0.38f, 1.0f);
+                            }
+                            ImGui::TextColored(late_color, "Late:    %zu (%.3f%%)", stats.late, ratio);
+                        }
                     }
                     else
                     {
@@ -330,6 +341,11 @@ namespace rtm
                     serie_bounds_[i].visible = (item == nullptr or item->Show);
                     if (serie_bounds_[i].visible)
                     {
+                        series_[i]->plot_deadline(deadline_factor_);
+                        series_[i]->plot_misses(deadline_factor_);
+                    }
+                    if (serie_bounds_[i].visible)
+                    {
                         is_downsampled_ |= downsampled;
                     }
                 }
@@ -388,6 +404,25 @@ namespace rtm
                         ImGui::Text("x: %s", x_buf);
                         ImGui::Text("y: %s", y_buf);
 
+                        double period = closest_serie->period_at(closest_point.x);
+                        if (period > 0)
+                        {
+                            char period_buf[32];
+                            format_duration(period_buf, sizeof(period_buf), milliseconds_f{period}, 3);
+                            char deadline_buf[32];
+                            format_duration(deadline_buf, sizeof(deadline_buf), milliseconds_f{period * deadline_factor_}, 3);
+                            ImGui::Text("deadline: %s (%.2f x %s)", deadline_buf, deadline_factor_, period_buf);
+
+                            double ratio = closest_point.y / period;
+                            if (closest_point.y > period * deadline_factor_)
+                            {
+                                ImGui::TextColored(ImVec4(1.0f, 0.38f, 0.38f, 1.0f), "%.2f x period: late", ratio);
+                            }
+                            else
+                            {
+                                ImGui::Text("%.2f x period", ratio);
+                            }
+                        }
                         ImGui::EndTooltip();
 
                         ImVec4 no_fill = ImVec4(0, 0, 0, 0);
@@ -438,9 +473,47 @@ namespace rtm
             ImGui::TextColored(ImVec4(0, 1, 0, 1), "Normal");
         }
 
+        draw_deadline_input();
         draw_visibility_buttons();
 
         ImGui::EndChild();
+    }
+
+    void Plot::draw_deadline_input()
+    {
+        bool has_periods = false;
+        for (auto const& serie : series_)
+        {
+            if (serie->has_periods())
+            {
+                has_periods = true;
+                break;
+            }
+        }
+
+        char const* tooltip = "Late when above this multiple of the task period declared by the probe.";
+        if (not has_periods)
+        {
+            tooltip = "No loaded recording declares its task period. A probe declares it with init() and update_period().";
+        }
+
+        ImGui::SameLine(0.0f, 24.0f);
+        ImGui::BeginDisabled(not has_periods);
+        ImGui::TextUnformatted("Deadline:");
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(60.0f);
+        if (ImGui::InputFloat("##deadline_factor", &deadline_factor_, 0.0f, 0.0f, "%.2f"))
+        {
+            deadline_factor_ = std::max(0.01f, deadline_factor_);
+            stats_dirty_ = true;
+        }
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip | ImGuiHoveredFlags_AllowWhenDisabled))
+        {
+            ImGui::SetTooltip("%s", tooltip);
+        }
+        ImGui::SameLine();
+        ImGui::TextUnformatted("x declared period");
+        ImGui::EndDisabled();
     }
 
     void Plot::draw_visibility_buttons()
@@ -508,6 +581,7 @@ namespace rtm
             stats_dirty_ = false;
             double x_min = limits.X.Min;
             double x_max = limits.X.Max;
+            double deadline_factor = deadline_factor_;
 
             std::vector<std::shared_ptr<Serie>> series;
             for (std::size_t i = 0; i < series_.size(); ++i)
@@ -519,12 +593,12 @@ namespace rtm
             }
 
             stats_future_ = std::async(std::launch::async,
-                [series = std::move(series), x_min, x_max]()
+                [series = std::move(series), x_min, x_max, deadline_factor]()
                 {
                     StatisticsMap result;
                     for (auto const& serie : series)
                     {
-                        result[serie.get()] = serie->compute_statistics(x_min, x_max);
+                        result[serie.get()] = serie->compute_statistics(x_min, x_max, deadline_factor);
                     }
                     rtm::request_redraw();
                     return result;

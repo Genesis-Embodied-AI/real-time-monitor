@@ -390,3 +390,73 @@ bool test_blackbox_file_header()
     fs::remove_all(tmp_dir);
     return true;
 }
+
+
+bool test_blackbox_period_change_before_trigger()
+{
+    auto tmp_dir = fs::temp_directory_path() / "rtm_test_bb_period";
+    fs::remove_all(tmp_dir);
+    fs::create_directories(tmp_dir);
+    std::string sock_path = (fs::temp_directory_path() / "rtm_bb_period.sock").string();
+
+    Recorder recorder(tmp_dir.string(), 5s, 5s);
+    LocalListener listener(sock_path);
+    {
+        auto rc = listener.listen(1);
+        CHECK(not rc, "listen failed");
+    }
+
+    std::thread probe_thread([&sock_path]()
+    {
+        sleep(50ms);
+        auto io = std::make_unique<LocalSocket>(sock_path);
+        if (io->open(access::Mode::READ_WRITE))
+        {
+            printf("  connect failed\n");
+            return;
+        }
+
+        Probe probe;
+        probe.init("test_process", "test_task", START, 1ms, 42, std::move(io));
+        probe.set_threshold(5ms);
+        nanoseconds offset{0};
+        for (int i = 0; i < NUM_SAMPLES; ++i)
+        {
+            if (i == 30)
+            {
+                probe.update_period(2ms);
+            }
+            if (i == 50)
+            {
+                offset += 50ms;
+            }
+            auto t = START + 20ms + nanoseconds(i * 1'000'000) + offset;
+            probe.log(t);
+            probe.log(t + 100us);
+        }
+        probe.flush();
+    });
+
+    recorder_loop(recorder, listener, 2s);
+    probe_thread.join();
+
+    auto files = find_all_tick_files(tmp_dir);
+    CHECK(files.size() == 1, "expected exactly one .tick file");
+
+    auto io = std::make_unique<File>(files[0].string());
+    auto rc = io->open(access::Mode::READ_ONLY);
+    CHECK(not rc, "cannot open blackbox .tick file");
+
+    Parser parser(std::move(io));
+    parser.load_header();
+    CHECK(parser.load_samples(), "failed to load samples");
+
+    // The change happened inside the buffered window: samples before it keep the old period.
+    auto periods = parser.generate_periods();
+    CHECK(periods.size() == 2, "expected the initial period and the change");
+    CHECK(periods[0].y == 1.0, "samples before the change must keep the period declared at init");
+    CHECK(std::abs(periods[1].x - 0.050) < 1e-9 and periods[1].y == 2.0, "the change must land at iteration 30");
+
+    fs::remove_all(tmp_dir);
+    return true;
+}
