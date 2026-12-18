@@ -13,7 +13,7 @@
 File.tick
 │
 ├─ Header
-│ ├─ header_major = 2, header_minor = 0
+│ ├─ header_major = 2, header_minor = 1
 │ ├─ ...
 │ ├─ source_name = "worker_01"
 │ └─ metadata_footer_offset (0 if no metadata)
@@ -66,7 +66,7 @@ This is a **breaking change**: v1 parsers cannot correctly read v2 files.
 | Offset | Size (bytes) | Type | Field Name | Description |
 |:-------|:--------------|:------|:------------|:-------------|
 | 0x0000 | 2  | `u16`  | **header_major** | Header format major version (= 2) |
-| 0x0002 | 2  | `u16`  | **header_minor** | Header format minor version (= 0) |
+| 0x0002 | 2  | `u16`  | **header_minor** | Header format minor version (= 1 since `SAMPLES_DROPPED`) |
 | 0x0004 | 4  | — | **padding** | Reserved / alignment |
 | 0x0008 | 8  | `u64` | **data_offset** | Offset to data section (aligned on 8B) |
 | 0x0010 | 16 | `bytes[16]` | **dataset_uuid** | Version 7 UUID (time-ordered: creation time in milliseconds, then random bits) drawn once per probe and kept in every file recorded from it, blackbox snippets included; all zero in older recordings |
@@ -141,6 +141,7 @@ Note: an update reference control replace a timestamp.
 | `0x00000004` | `u64 new_reference_ns` | Update reference point (ns since epoch)|
 | `0x00000008` | `u64 threshold_ns` | Set blackbox threshold (0 = disabled) |
 | `0x00000010` | *(nothing)* | End of data stream (sentinel) |
+| `0x00000020` | *(nothing)* | Samples dropped before the next timestamp (since 2.1) |
 
 #### Example — Update Period (`0x00000001`)
 ```
@@ -197,6 +198,19 @@ If the sentinel is missing (e.g. power failure), the parser falls back to
 reading until EOF, same as v1 files. Saving metadata requires the sentinel;
 the monitor prompts the user to repair the file (append the sentinel) before
 proceeding.
+
+#### Samples Dropped (`0x00000020`, since 2.1)
+```
+┌───────────────────────────────┐
+│ 0x80000020 (flag + OOB type)  │ ← u32 (bit31=1), no payload
+└───────────────────────────────┘
+```
+A probe whose reader stalls drops samples in whole start/end pairs instead of
+waiting. It writes this command before the first start it keeps after a drop.
+The recorder does not measure the interval from the last start before it, so the
+drop cannot trigger a blackbox dump; the parser leaves that interval out of
+`generate_times_diff()` and lists the start in `gaps()`. A 2.0 recorder routes
+the word unchanged, as any unknown command without payload.
 
 At the start of the data section, there must always be three OOB messages:
 update period    (0x00000001) → u64 new_period
