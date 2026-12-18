@@ -311,6 +311,19 @@ namespace rtm
 
     }
 
+    namespace
+    {
+        std::string save_failure(CurveInfo const& curve, std::error_code ec)
+        {
+            std::string reason = ec.message();
+            if (curve.header.sentinel_pos == 0)
+            {
+                reason = "the recording has no end marker: parsing stopped on an unrecognized or truncated command";
+            }
+            return std::filesystem::path(curve.path).filename().string() + ": " + reason + " (metadata not saved)";
+        }
+    }
+
     bool Editor::save_curve(CurveInfo& curve)
     {
         File file(curve.path);
@@ -322,7 +335,12 @@ namespace rtm
                 + ": " + ec.message());
             return false;
         }
-        save_metadata(file, curve.header, build_metadata(curve));
+        ec = save_metadata(file, curve.header, build_metadata(curve));
+        if (ec)
+        {
+            save_errors_.push_back(save_failure(curve, ec));
+            return false;
+        }
         curve.dirty = false;
         return true;
     }
@@ -394,6 +412,10 @@ namespace rtm
         for (std::size_t i = 0; i < curves_.size(); ++i)
         {
             auto& curve = curves_[i];
+            if (not curve.dirty)
+            {
+                continue;
+            }
             int64_t eof_pos = curve.header.needs_sentinel_repair();
             if (eof_pos)
             {
@@ -475,9 +497,19 @@ namespace rtm
                             + ": " + ec.message());
                         continue;
                     }
-                    repair_sentinel(file, pending.eof_pos);
+                    ec = repair_sentinel(file, pending.eof_pos);
+                    if (ec)
+                    {
+                        save_errors_.push_back(save_failure(curve, ec));
+                        continue;
+                    }
                     curve.header.sentinel_pos = pending.eof_pos;
-                    save_metadata(file, curve.header, build_metadata(curve));
+                    ec = save_metadata(file, curve.header, build_metadata(curve));
+                    if (ec)
+                    {
+                        save_errors_.push_back(save_failure(curve, ec));
+                        continue;
+                    }
                     curve.dirty = false;
                 }
                 pending_repairs_.clear();

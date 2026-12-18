@@ -5,6 +5,7 @@
 #include "rtm/io/factory.h"
 #include "rtm/probe_factory.h"
 #include "rtm/io/file.h"
+#include "rtm/metadata.h"
 #include "rtm/io/null.h"
 #include "rtm/io/posix/tcp_socket.h"
 
@@ -390,6 +391,70 @@ bool test_period_updates()
     CHECK(periods[0].x == 0.020 and periods[0].y == 1.0, "wrong initial period");
     CHECK(std::abs(periods[1].x - 0.040) < 1e-12 and periods[1].y == 2.0, "wrong updated period");
     CHECK(std::abs(periods[2].x - 0.0581) < 1e-12 and periods[2].y == 0.0, "period 0 must end the previous step");
+
+    fs::remove_all(tmp_dir);
+    return true;
+}
+
+
+bool test_save_metadata_reports_failure()
+{
+    auto tmp_dir = fs::temp_directory_path() / "rtm_test_save_metadata";
+    fs::remove_all(tmp_dir);
+    fs::create_directories(tmp_dir);
+    auto tick_path = tmp_dir / "test.tick";
+
+    {
+        auto io = std::make_unique<File>(tick_path.string());
+        CHECK(not io->open(access::Mode::WRITE_ONLY | access::Mode::TRUNCATE), "cannot open file for writing");
+        send_probe_data(std::move(io));
+    }
+
+    TickHeader header;
+    {
+        auto io = std::make_unique<File>(tick_path.string());
+        CHECK(not io->open(access::Mode::READ_ONLY), "cannot open file for reading");
+        Parser parser(std::move(io));
+        parser.load_header();
+        CHECK(parser.load_samples(), "failed to load samples");
+        header = parser.header();
+    }
+    CHECK(header.sentinel_pos > 0, "no end-of-stream marker");
+
+    TickMetadata metadata;
+    metadata.display_name = "renamed";
+    metadata.display_weight = 7;
+
+    auto size_before = fs::file_size(tick_path);
+    TickHeader no_marker = header;
+    no_marker.sentinel_pos = 0;
+    {
+        File file(tick_path.string());
+        CHECK(not file.open(access::Mode::READ_WRITE), "cannot open file for writing");
+        CHECK(save_metadata(file, no_marker, metadata), "save without end marker reported success");
+    }
+    CHECK(fs::file_size(tick_path) == size_before, "save without end marker wrote the file");
+
+    {
+        File file(tick_path.string());
+        CHECK(not file.open(access::Mode::READ_ONLY), "cannot open file read-only");
+        CHECK(save_metadata(file, header, metadata), "save to a read-only file reported success");
+    }
+
+    {
+        File file(tick_path.string());
+        CHECK(not file.open(access::Mode::READ_WRITE), "cannot open file for writing");
+        CHECK(not save_metadata(file, header, metadata), "save failed");
+    }
+
+    auto io = std::make_unique<File>(tick_path.string());
+    CHECK(not io->open(access::Mode::READ_ONLY), "cannot reopen file");
+    Parser parser(std::move(io));
+    parser.load_header();
+    CHECK(parser.load_samples(), "failed to reload samples");
+    parser.load_metadata();
+    CHECK(parser.metadata().display_name == "renamed", "display name not saved");
+    CHECK(parser.metadata().display_weight == 7, "display weight not saved");
 
     fs::remove_all(tmp_dir);
     return true;
