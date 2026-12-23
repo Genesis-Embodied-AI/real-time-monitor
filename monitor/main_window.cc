@@ -556,6 +556,10 @@ namespace rtm
                 {
                     shell_.open_shortcuts();
                 }
+                if (ImGui::MenuItem("About"))
+                {
+                    shell_.open_about();
+                }
                 ImGui::EndMenu();
             }
             ImGui::EndMenuBar();

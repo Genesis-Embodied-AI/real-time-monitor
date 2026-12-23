@@ -3,6 +3,7 @@
 #include <string>
 #include <implot.h>
 
+#include "bundled_licenses.h"
 #include "shell.h"
 #include "theme.h"
 #include "widgets.h"
@@ -174,6 +175,7 @@ namespace rtm
 
         draw_footer();
         draw_shortcuts_modal();
+        draw_about_modal();
         workspace_.track_history();
     }
 
@@ -347,6 +349,55 @@ namespace rtm
         }
         ui::note("Mouse: drag to pan, wheel to zoom, right-drag to zoom to a range, double-click to fit, "
                  "click a sample to focus its curve.");
+        if (ui::button("Close", ui::Look::plain) or ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+        {
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
+
+    void Shell::draw_about_modal()
+    {
+        constexpr char const* TITLE = "About real-time-monitor";
+        if (show_about_)
+        {
+            ImGui::OpenPopup(TITLE);
+            show_about_ = false;
+        }
+        ImGuiViewport const* viewport = ImGui::GetMainViewport();
+        ImGui::SetNextWindowPos(viewport->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+        bool open = true;
+        if (not ImGui::BeginPopupModal(TITLE, &open, ImGuiWindowFlags_AlwaysAutoResize))
+        {
+            return;
+        }
+
+        ui::muted("Licenses of the viewer and of the third-party code and fonts it contains.");
+
+        float const height = std::min(ui::scaled(420.0f), viewport->WorkSize.y * 0.7f);
+        float const text_width = std::min(ui::scaled(700.0f), viewport->WorkSize.x * 0.6f);
+        auto const licenses = bundled_licenses();
+        if (ImGui::BeginChild("##license_names", ImVec2(ui::scaled(170.0f), height), ImGuiChildFlags_Borders))
+        {
+            for (std::size_t i = 0; i < licenses.size(); ++i)
+            {
+                if (ImGui::Selectable(licenses[i].name, i == selected_license_))
+                {
+                    selected_license_ = i;
+                }
+            }
+        }
+        ImGui::EndChild();
+        ImGui::SameLine();
+        // One child per license, so each keeps its own scroll position.
+        if (ImGui::BeginChild(licenses[selected_license_].name, ImVec2(text_width, height), ImGuiChildFlags_Borders))
+        {
+            ImGui::PushTextWrapPos(0.0f);
+            ImGui::TextUnformatted(licenses[selected_license_].text);
+            ImGui::PopTextWrapPos();
+        }
+        ImGui::EndChild();
+
         if (ui::button("Close", ui::Look::plain) or ImGui::IsKeyPressed(ImGuiKey_Escape, false))
         {
             ImGui::CloseCurrentPopup();
