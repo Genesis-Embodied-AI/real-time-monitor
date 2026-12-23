@@ -79,6 +79,35 @@ add_custom_command(
     VERBATIM
 )
 
+# Third-party code and assets that rtm_gui contains: extend it with each new dependency.
+set(RTM_LICENSES
+    "real-time-monitor=${PROJECT_SOURCE_DIR}/LICENSE"
+    "argparse=${argparse_INCLUDE_DIR}/../licenses/LICENSE"
+    "Dear ImGui=${imgui_INCLUDE_DIR}/../licenses/LICENSE.txt"
+    "DejaVu fonts=${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts/LICENSE"
+    "GLFW=${glfw_SOURCE_DIR}/LICENSE.md"
+    "ImPlot=${CMAKE_CURRENT_SOURCE_DIR}/implot/LICENSE"
+)
+set(RTM_LICENSE_FILES "")
+foreach(license IN LISTS RTM_LICENSES)
+    string(REGEX REPLACE "^[^=]+=" "" license_file "${license}")
+    if (NOT EXISTS "${license_file}")
+        message(FATAL_ERROR "License file not found: ${license_file}")
+    endif()
+    list(APPEND RTM_LICENSE_FILES "${license_file}")
+endforeach()
+set(RTM_BUNDLED_LICENSES_CC "${CMAKE_CURRENT_BINARY_DIR}/bundled_licenses.cc")
+add_custom_command(
+    OUTPUT  "${RTM_BUNDLED_LICENSES_CC}"
+    COMMAND ${CMAKE_COMMAND}
+            -DOUTPUT=${RTM_BUNDLED_LICENSES_CC}
+            "-DLICENSES=${RTM_LICENSES}"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_licenses.cmake"
+    DEPENDS ${RTM_LICENSE_FILES}
+            "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_licenses.cmake"
+    VERBATIM
+)
+
 set(MONITOR_SRCS
     ${OS_MAIN_SOURCE}
     ${CMAKE_CURRENT_SOURCE_DIR}/curve_list.cc
@@ -100,6 +129,7 @@ set(MONITOR_SRCS
     ${CMAKE_CURRENT_SOURCE_DIR}/workspace.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/fonts.cc
     ${RTM_BUNDLED_FONTS_CC}
+    ${RTM_BUNDLED_LICENSES_CC}
     )
 add_executable(rtm_gui ${MONITOR_SRCS})
 set_target_properties(rtm_gui implot PROPERTIES CXX_STANDARD 23)

@@ -48,7 +48,8 @@ Every file loaded, skipped or migrated is reported on the [Log page](#log-page-a
 ```
 
 - **Menu bar**: **Settings** holds **Software anti-aliasing**, for GPUs without
-  multisampling. **Help > Keyboard shortcuts** lists the keyboard shortcuts.
+  multisampling. **Help > Keyboard shortcuts** lists the keyboard shortcuts, and
+  **Help > About** shows the licenses of the viewer and of what it bundles.
 - **Top bar**: the page, the view, the units and the deadline multiples, then **Back** and
   **?** on the right.
 - **Curve list** (left): which curves are shown and which one is focused. **Ctrl+B** hides or

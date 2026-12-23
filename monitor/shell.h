@@ -18,6 +18,7 @@ namespace rtm
         Shell(Editor& editor, Plot& diff, Plot& up, Log& log);
         void draw();
         void open_shortcuts() { show_shortcuts_ = true; }
+        void open_about() { show_about_ = true; }
 
     private:
         void handle_shortcuts();
@@ -29,6 +30,7 @@ namespace rtm
         void draw_footer();
         void draw_status_corner();
         void draw_shortcuts_modal();
+        void draw_about_modal();
 
         Workspace workspace_;
         CurveList curve_list_;
@@ -44,6 +46,8 @@ namespace rtm
         float spikes_height_{220.0f};
         bool downsampled_{false};
         bool show_shortcuts_{false};
+        bool show_about_{false};
+        std::size_t selected_license_{0};
     };
 }
 
